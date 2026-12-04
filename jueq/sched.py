@@ -8,9 +8,12 @@ from types import SimpleNamespace
 from . import gates as gates_mod
 from .alloc import EVICT, FREE, REUSE, compute_free
 from .model import ACTIVE, TERMINAL, WAITING, instance_users, sort_key, transition
-from .plan import Plan, hook_launch, instance_launch, task_launch
+from .plan import Plan, task_launch
 from .services import PortBook, plan_services
-from .util import iso, safe_name
+from .util import iso
+from .sched_hooks import HooksMixin
+from .sched_instances import InstancesMixin
+from .sched_intents import IntentsMixin
 
 
 def decide(s) -> Plan:
@@ -25,7 +28,7 @@ def _copy_task(t: dict) -> dict:
     return {k: (v if k in _SHARED else copy.deepcopy(v)) for k, v in t.items()}
 
 
-class _Decider:
+class _Decider(IntentsMixin, InstancesMixin, HooksMixin):
     def __init__(self, s):
         self.s, self.cfg, self.nowiso = s, s.cfg, iso(s.now)
         self.tasks = {k: _copy_task(t) for k, t in s.tasks.items()}
@@ -35,6 +38,8 @@ class _Decider:
 
     # ---------------------------------------------------------------- helpers
     def run(self) -> Plan:
+        # 1 intents (sched_intents) 2 running tasks 3 instances (sched_instances) 4 dependencies
+        # 5 admission 6 gc (sched_instances) 7 hooks (sched_hooks)
         self.intents()
         self.close_tasks()
         self.step_instances()
@@ -74,129 +79,7 @@ class _Decider:
                   if x["queue"] == t["queue"] and x["state"] in WAITING and x is not t]
         t["order"] = min(orders + [t["order"]]) - 1
 
-    def hooks(self, t):
-        """Record the hooks owed for this terminal state; fire_hooks() launches them (level-triggered)."""
-        cmds = list(t.get("on_end") or []) + list(self.cfg.get("hooks", {}).get("on_end", []))
-        if cmds:
-            t["hooks"] = {"state": "pending", "time": self.s.now,
-                          "runs": [[f"hook.{t['id']}.{t['launches']}.{i}", c] for i, c in enumerate(cmds)]}
 
-    def fire_hooks(self):
-        """Launch every owed hook whose Run does not exist yet; mark done once all exist.
-        Survives a crash between saving the terminal state and launching (I1)."""
-        for t in self.tasks.values():
-            h = t.get("hooks")
-            if not h or h["state"] != "pending":
-                continue
-            missing, unconfirmed = [], 0
-            for rid, c in h["runs"]:
-                rs = self.s.runs.get(rid, {"state": "absent"})
-                if rs["state"] == "absent" or (rs["state"] == "lost" and not rs.get("started")):
-                    missing.append((rid, c))
-                elif rs["state"] == "starting":     # spec written, runner not proven alive yet
-                    unconfirmed += 1
-            if not missing and not unconfirmed:
-                h["state"] = "done"
-                self.touch(t)
-            for rid, cmd in missing:
-                self.effect("launch", rid, hook_launch(t, cmd, self.log(rid), h["time"]))
-
-    # ---------------------------------------------------------------- 1. intents
-    def intents(self):
-        for path, it in self.s.intents:
-            verb, ref, args = it.get("verb"), it.get("target"), it.get("args", {})
-            try:
-                result = self.apply_intent(verb, ref, args)
-            except Exception as e:  # never let one bad intent stop the worker
-                result = f"error: {e}"
-            self.p.consumed.append((path, result))
-            if verb != "wake":
-                self.p.events.append(("intent", {"verb": verb, "target": ref, "result": result}))
-
-    def apply_intent(self, verb, ref, args):
-        if verb == "wake":
-            return "ok"
-        if verb == "worker_stop":
-            self.p.stop_worker = True
-            return "ok"
-        if verb in ("pause", "resume"):
-            names = [ref] if ref else list(self.cfg["queues"])
-            for q in names:
-                if q not in self.cfg["queues"]:
-                    return f"error: no queue {q}"
-                self.p.queues_state.setdefault(q, {})["paused"] = verb == "pause"
-            self.p.queues_changed = True
-            if verb == "pause" and args.get("now"):
-                for t in self.tasks.values():
-                    if t["queue"] in names and t["state"] == "running" and not t["stop_request"]:
-                        t["stop_request"] = "pause"
-                        self.touch(t)
-                    elif t["queue"] in names and t["state"] == "preparing":
-                        self.front(t)
-                        self.go(t, "pending", "pause --now")
-            return "ok"
-        if verb == "svc_stop":
-            users = instance_users(self.tasks.values())
-            keys = [ref] if ref else [k for k, i in self.inst.items() if i["state"] == "ready"]
-            stopped = []
-            for k in keys:
-                i = self.inst.get(k)
-                if i is None:
-                    return f"error: no instance {k}"
-                if users.get(k):
-                    if ref:
-                        return f"error: {k} is in use by {', '.join(users[k])}"
-                    continue
-                if i["state"] in ("ready", "starting"):
-                    i.update(state="stopping", stop_request="manual")
-                    self.inst_changed()
-                    self.effect("stop", i["run_id"])
-                    stopped.append(k)
-            return f"stopping {', '.join(stopped) or 'nothing'}"
-        t = self.tasks.get(ref)
-        if t is None:
-            return f"error: no task {ref}"
-        st = t["state"]
-        if verb in ("kill", "rm"):
-            if st in WAITING:
-                self.go(t, "removed", verb)
-            elif verb == "rm":
-                return f"error: task is {st}; use kill"
-            elif st == "preparing":
-                self.go(t, "killed", "kill")
-            elif st == "running":
-                t["stop_request"] = "kill"
-                self.touch(t)
-            else:
-                return f"already {st}"
-        elif verb == "hold":
-            if st != "pending":
-                return f"error: task is {st}"
-            self.go(t, "held", "hold")
-        elif verb == "release":
-            if st not in ("held", "blocked"):
-                return f"error: task is {st}"
-            self.go(t, "pending", "release")
-        elif verb == "prio":
-            t["priority"] = int(args["priority"])
-            self.touch(t)
-        elif verb == "mv":
-            peers = sorted((x for x in self.tasks.values() if x["queue"] == t["queue"]
-                            and x["state"] in WAITING and x is not t),
-                           key=lambda x: sort_key(x, self.cfg["queues"]))
-            pos = max(1, int(args["pos"]))
-            if not peers:
-                return "ok"
-            if pos == 1:
-                t["order"] = peers[0]["order"] - 1
-            elif pos > len(peers):
-                t["order"] = peers[-1]["order"] + 1
-            else:
-                t["order"] = (peers[pos - 2]["order"] + peers[pos - 1]["order"]) / 2
-            self.touch(t)
-        else:
-            return f"error: unknown verb {verb}"
-        return "ok"
 
     # ---------------------------------------------------------------- 2. running tasks
     def close_tasks(self):
@@ -256,78 +139,7 @@ class _Decider:
             return self.go(t, "pending", f"{why}; retry {t['attempt']}/{t['retries']}")
         self.go(t, "timeout" if reason == "timeout" else "failed", why)
 
-    # ---------------------------------------------------------------- 3. instances
-    def step_instances(self):
-        users = instance_users(self.tasks.values())
-        failed = set()
-        for key, i in list(self.inst.items()):
-            rs = self.s.runs.get(i["run_id"], {"state": "absent"}) if i["run_id"] else {"state": "absent"}
-            st = i["state"]
-            never_started = rs["state"] == "absent" or (rs["state"] == "lost" and not rs.get("started"))
-            dead = rs["state"] == "exited" or (rs["state"] == "lost" and rs.get("started"))
-            if st == "planned":
-                if not users.get(key):
-                    self.drop(key, "no users")
-                elif all(k not in self.inst for k in i["wait_for"]):
-                    i["launches"] += 1
-                    i["run_id"] = f"svc.{safe_name(key)}.{i['launches']}"
-                    i.update(state="starting", started=self.s.now, wait_for=[])
-                    self.launch_instance(i)
-            elif st == "starting":
-                if dead:
-                    failed.add(key)
-                    self.drop(key, f"failed to start ({rs.get('exit', {}).get('reason', rs['state'])})")
-                elif self.s.ready.get(key):
-                    i.update(state="ready", ready_at=self.s.now, idle_since=None)
-                    self.inst_changed()
-                    self.p.events.append(("instance", {"key": key, "action": "ready"}))
-                elif self.s.now - i["started"] > i["spec"]["startup_timeout_s"]:
-                    failed.add(key)
-                    i.update(state="stopping", stop_request="timeout", outcome="failed")
-                    self.inst_changed()
-                    self.effect("stop", i["run_id"])
-                elif never_started:            # crash between saving state and starting the runner
-                    self.launch_instance(i)
-            elif st == "ready":
-                if dead or never_started:
-                    self.drop(key, "exited unexpectedly")
-                elif users.get(key):
-                    if i["idle_since"] is not None:
-                        i["idle_since"] = None
-                        self.inst_changed()
-                elif i["idle_since"] is None:
-                    i["idle_since"] = self.s.now
-                    self.inst_changed()
-            elif st == "stopping":
-                if dead or never_started:
-                    self.drop(key, f"stopped ({i['stop_request']})")
-                else:
-                    self.effect("stop", i["run_id"])
-        for t in list(self.tasks.values()):
-            if t["state"] != "preparing":
-                continue
-            bad = [k for k in t["services"] if k in failed or k not in self.inst
-                   or self.inst[k].get("outcome") == "failed"]
-            if bad:
-                t["fail_reason"] = f"service_error: {', '.join(bad)}"
-                self.go(t, "failed", t["fail_reason"])
-            elif all(self.inst[k]["state"] == "ready" for k in t["services"]):
-                self.start_task(t)
-            else:
-                waiting = [f"{k} {self.inst[k]['state']}" for k in t["services"]
-                           if self.inst[k]["state"] != "ready"]
-                self.reason(t, "waiting for " + ", ".join(waiting))
-
-    def drop(self, key, why):
-        del self.inst[key]
-        self.inst_changed()
-        self.p.events.append(("instance", {"key": key, "action": "gone", "why": why}))
-
-    def launch_instance(self, i):
-        self.inst_changed()
-        self.p.events.append(("instance", {"key": i["key"], "action": "start", "run_id": i["run_id"]}))
-        self.effect("launch", i["run_id"], instance_launch(i, self.cfg, self.log(i["run_id"]), i["run_id"]))
-
+    # ---------------------------------------------------------------- (3. instances: sched_instances.py)
     def start_task(self, t):
         t["launches"] += 1
         t["run_id"] = rid = f"{t['id']}.{t['launches']}"
@@ -478,13 +290,3 @@ class _Decider:
         if all(self.inst[k]["state"] == "ready" for k in keys):   # no services, or all reused
             self.start_task(t)
 
-    # ---------------------------------------------------------------- 6. gc
-    def gc(self):
-        users = instance_users(self.tasks.values())
-        for key, i in self.inst.items():
-            if i["state"] == "ready" and not users.get(key) and i["idle_since"] is not None \
-                    and self.s.now - i["idle_since"] >= i["spec"]["keep_warm_s"]:
-                i.update(state="stopping", stop_request="gc")
-                self.inst_changed()
-                self.effect("stop", i["run_id"])
-                self.p.events.append(("instance", {"key": key, "action": "gc"}))

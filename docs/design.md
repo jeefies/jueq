@@ -395,7 +395,7 @@ GPU 空闲不再是门，而是资源的 `idle` 属性（§6.3）。
 | `services.py` | 目录、服务规格、实例键、准入时的服务规划（纯）、就绪探针（I/O） |
 | `gates.py` | 门的解析、probe、check |
 | `plan.py` | Snapshot、Plan、启动规格（环境变量注入）的构造（纯） |
-| `sched.py` | `decide()`（纯） |
+| `sched.py` + `sched_*.py` | `decide()`（纯）；意图、服务实例、hook 分别在 `sched_intents` `sched_instances` `sched_hooks`（mixin） |
 | `backend.py` | local 后端：launch / probe / stop / ours_pids |
 | `runner.py` | 看护进程（独立脚本） |
 | `sensors.py` | 传感器框架、`free_since`；`plugins/nvidia.py` |
