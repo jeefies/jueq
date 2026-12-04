@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+# project-specific requirements of the first user; kept local
+task_queue_design.md

@@ -1,0 +1,89 @@
+# jueq
+
+A lightweight task queue for a single machine. Pure Python standard library; Linux.
+
+- **Resources**: counted (`cpu: 8`, `license: 2`) and indexed (`gpu: 0,1`). Allocations are injected
+  into the task environment (`CUDA_VISIBLE_DEVICES`, `JUEQ_ALLOC_*`).
+- **Courtesy to other users**: an indexed resource can require its units to be idle *from other people's
+  processes* for a while (`idle: 10m`) before anything is started on them. jueq never touches processes
+  it did not start.
+- **Long-running services**: declare an inference server, database, … once; tasks say `--needs web`.
+  jueq starts it on the task's GPU, reuses it for the next task that needs it, evicts it when the
+  GPU is needed for something else, and stops it after `keep_warm_s` of idleness.
+- **Survives crashes**: every task and service runs under a small supervisor (`runner`) that holds a
+  file lock and writes the exit status. The worker can be `kill -9`ed or restarted at any time; it
+  reconciles from disk on the next tick.
+- **Transparent**: all state is human-readable JSON under `~/.jueq` (override with `JUEQ_ROOT`).
+
+Design: [docs/design.md](docs/design.md) (Chinese).
+
+## Quick start
+
+```sh
+pip install -e .            # or: python -m jueq ...
+jueq worker start
+jueq add -- python train.py --lr 3e-4
+jueq add -q gpu --retries 1 --timeout 6h -- python eval.py      # gpu queue exists if nvidia-smi works
+jueq ls
+jueq log 0002 -f
+jueq kill 0002
+```
+
+Zero configuration gives a `default` queue limited by CPU count and, when `nvidia-smi` is available,
+a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` queue.
+
+## Commands
+
+| | |
+|---|---|
+| `jueq add [-q Q] [--res gpu=2] [--needs svc] [--gate G] [--after ID] [--priority P] [--timeout 6h] [--retries K] [--on-end SHELL] -- CMD...` | submit |
+| `jueq ls [--all] [--json]`, `jueq show T`, `jueq log T [-f]` | inspect |
+| `jueq mv T POS`, `jueq prio T P`, `jueq hold T`, `jueq release T` | reorder / hold |
+| `jueq rm T`, `jueq kill T`, `jueq retry T` | remove / stop / resubmit |
+| `jueq pause [Q] [--now]`, `jueq resume [Q]` | pause queues (`--now` also stops running tasks and requeues them at the front) |
+| `jueq res`, `jueq svc`, `jueq events` | resources, service instances, decision log |
+| `jueq worker start\|stop\|status\|ensure\|run` | worker lifecycle (`stop` leaves running tasks alone) |
+| `jueq config` | effective configuration and sensor status |
+
+Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
+
+## Configuration (`~/.jueq/config.json`)
+
+```json
+{
+  "resources": {
+    "gpu": {"kind": "indexed", "units": "auto:nvidia", "env": "CUDA_VISIBLE_DEVICES",
+            "env_extra": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+            "idle": {"sensor": "nvidia", "for": "10m"}},
+    "cpu": {"kind": "counted", "capacity": 8}
+  },
+  "queues": {
+    "gpu":     {"barrier": true, "defaults": {"resources": {"gpu": 1}}},
+    "eval":    {"priority": 10, "reserve": true, "defaults": {"resources": {"gpu": 2}}},
+    "default": {"max_running": 4, "defaults": {"resources": {"cpu": 1}}}
+  },
+  "services": {
+    "llm": {"argv": ["python", "server.py", "--port", "{port}"], "port": "auto",
+            "ready": {"http": "/health"}, "placement": "with_consumer", "keep_warm_s": 600}
+  }
+}
+```
+
+- `barrier`: tasks in the queue start strictly in order.
+- `reserve`: a task that cannot get its resources keeps later tasks (from any queue) from taking them,
+  so big requests are not starved by small ones.
+- `placement: with_consumer` runs the service on the consuming task's GPU; `own` gives it its own
+  `resources`. Tasks get `JUEQ_SVC_<NAME>_PORT` / `_URL`.
+- Plugins: `"plugins": ["mymodule"]` where the module defines `JUEQ_SENSORS` / `JUEQ_GATES`;
+  service catalogs via `{"provider": "mymodule:Catalog", "args": {...}}` (refs look like `llm/7b`).
+
+## Tests
+
+```sh
+python -m unittest tests.test_sched      # pure scheduler tests, any OS
+python -m unittest tests.test_linux      # real processes, Linux only, CPU only
+```
+
+## License
+
+MIT

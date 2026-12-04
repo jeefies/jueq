@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jueq"
+version = "0.1.0"
+description = "A lightweight single-machine task queue: resources, long-running services, and courtesy to other users"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+jueq = "jueq.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["jueq*"]

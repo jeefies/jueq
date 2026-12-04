@@ -1,0 +1,321 @@
+import unittest
+
+from jueq.plan import task_launch
+from tests.sim import Sim
+
+CPU = {"cpu": {"kind": "counted", "capacity": 4}}
+GPU1 = {"gpu": {"kind": "indexed", "units": ["0"], "env": "CUDA_VISIBLE_DEVICES",
+                "idle": {"sensor": "fake", "for": "10m"}}}
+GPU2 = {"gpu": {"kind": "indexed", "units": ["0", "1"], "env": "CUDA_VISIBLE_DEVICES",
+                "idle": {"sensor": "fake", "for": "10m"}}}
+Q = {"default": {"defaults": {"resources": {"cpu": 1}}}}
+GQ = {"gpu": {"barrier": True, "defaults": {"resources": {"gpu": 1}}}}
+SVC = {"a": {"argv": ["srv", "{port}"], "port": "auto", "ready": {"tcp": True}},
+       "b": {"argv": ["srv", "{port}"], "port": "auto", "ready": {"tcp": True}}}
+
+
+class Basics(unittest.TestCase):
+    def test_run_to_done(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        self.assertEqual(s.state(t), "running")
+        rid = s.t(t)["run_id"]
+        self.assertEqual(rid, f"{t}.1")
+        self.assertEqual(s.launched, [rid])
+        s.finish(rid, 0)
+        s.tick()
+        self.assertEqual(s.state(t), "done")
+        self.assertEqual(s.t(t)["alloc"], {})
+
+    def test_counted_capacity(self):
+        s = Sim(CPU, Q)
+        ids = [s.add(resources={"cpu": 2}) for _ in range(3)]
+        s.tick()
+        self.assertEqual([s.state(i) for i in ids], ["running", "running", "pending"])
+        self.assertIn("cpu: 0 free", s.t(ids[2])["wait_reason"])
+
+    def test_retry_then_fail(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1}, retries=1)
+        s.tick()
+        s.finish(s.t(t)["run_id"], 3)
+        s.tick()
+        self.assertEqual(s.t(t)["attempt"], 1)
+        self.assertEqual(s.state(t), "running")          # re-admitted in the same tick
+        self.assertEqual(s.t(t)["run_id"], f"{t}.2")
+        s.finish(s.t(t)["run_id"], 3)
+        s.tick()
+        self.assertEqual(s.state(t), "failed")
+        self.assertEqual(s.t(t)["fail_reason"], "exit 3")
+
+    def test_timeout_reported_by_runner(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        s.finish(s.t(t)["run_id"], None, reason="timeout")
+        s.tick()
+        self.assertEqual(s.state(t), "timeout")
+
+    def test_dependencies(self):
+        s = Sim(CPU, Q)
+        a = s.add(resources={"cpu": 4})
+        b = s.add(resources={"cpu": 1}, after=[a])
+        c = s.add(resources={"cpu": 1}, after_any=[a])
+        s.tick()
+        self.assertEqual(s.state(b), "pending")
+        self.assertEqual(s.t(b)["wait_reason"], f"after {a}")
+        s.finish(s.t(a)["run_id"], 1)
+        s.tick()
+        self.assertEqual(s.state(b), "blocked")
+        self.assertEqual(s.state(c), "running")
+
+    def test_crash_between_state_and_launch_relaunches(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        rid = s.t(t)["run_id"]
+        del s.runs[rid]                  # worker died before backend.launch
+        s.launched.clear()
+        s.tick()
+        self.assertEqual(s.launched, [rid])
+        self.assertEqual(s.state(t), "running")
+
+    def test_lost_before_start_requeues_without_retry(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        s.runs[s.t(t)["run_id"]] = {"state": "lost", "started": False}
+        s.tick()
+        self.assertEqual(s.t(t)["attempt"], 0)
+        self.assertEqual(s.t(t)["run_id"], f"{t}.2")     # new run id, never reused
+
+    def test_lost_after_start(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        s.runs[s.t(t)["run_id"]] = {"state": "lost", "started": True}
+        s.tick()
+        self.assertEqual(s.state(t), "lost")
+
+
+class Intents(unittest.TestCase):
+    def test_kill_running(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1})
+        s.tick()
+        s.intent("kill", t)
+        s.tick()                          # stop_request written + stop effect
+        self.assertEqual(s.t(t)["stop_request"], "kill")
+        self.assertIn(s.t(t)["run_id"], s.stopped)
+        s.tick()
+        self.assertEqual(s.state(t), "killed")
+
+    def test_pause_now_returns_to_front(self):
+        s = Sim(CPU, Q)
+        a = s.add(resources={"cpu": 4})
+        b = s.add(resources={"cpu": 4})
+        s.tick()
+        s.intent("pause", None, now=True)
+        s.tick()
+        s.tick()
+        self.assertEqual(s.state(a), "pending")
+        self.assertLess(s.t(a)["order"], s.t(b)["order"])
+        self.assertEqual(s.t(a)["attempt"], 0)
+        s.intent("resume")
+        s.tick()
+        self.assertEqual(s.state(a), "running")
+
+    def test_hold_release_rm_mv(self):
+        s = Sim(CPU, Q)
+        s.add(resources={"cpu": 4})
+        b, c = s.add(resources={"cpu": 4}), s.add(resources={"cpu": 4})
+        s.intent("hold", b)
+        s.tick()
+        self.assertEqual(s.state(b), "held")
+        s.intent("release", b)
+        s.intent("mv", c, pos=1)
+        s.tick()
+        self.assertLess(s.t(c)["order"], s.t(b)["order"])
+        s.intent("rm", b)
+        s.tick()
+        self.assertEqual(s.state(b), "removed")
+
+    def test_unknown_target_is_consumed(self):
+        s = Sim(CPU, Q)
+        s.intent("kill", "nope")
+        plan = s.tick()
+        self.assertTrue(plan.consumed[0][1].startswith("error"))
+
+
+class Gpu(unittest.TestCase):
+    def test_waits_for_external_idle(self):
+        s = Sim(GPU1, GQ, units={"gpu": ["0"]})
+        t = s.add(resources={"gpu": 1}, queue="gpu")
+        s.busy("fake", "0")
+        s.tick()
+        self.assertIn("busy: pid 1234", s.t(t)["wait_reason"])
+        s.idle("fake", ["0"], seconds=180)
+        s.tick()
+        self.assertIn("idle 3.0/10 min", s.t(t)["wait_reason"])
+        s.idle("fake", ["0"], seconds=601)
+        s.tick()
+        self.assertEqual(s.state(t), "running")
+        self.assertEqual(s.t(t)["alloc"], {"gpu": ["0"]})
+
+    def test_barrier(self):
+        s = Sim(GPU2, GQ, units={"gpu": ["0", "1"]})
+        s.idle("fake", ["0", "1"])
+        a = s.add(resources={"gpu": 1}, queue="gpu", gates=["file:x"])
+        b = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual(s.state(b), "pending")
+        self.assertIn("barrier", s.t(b)["wait_reason"])
+        s.gate_obs[(a, "file:x")] = True
+        s.tick()
+        self.assertEqual((s.state(a), s.state(b)), ("running", "running"))
+
+    def test_reserve_prevents_starvation(self):
+        q = {"eval": {"priority": 10, "reserve": True, "defaults": {}},
+             "train": {"defaults": {}}}
+        s = Sim(GPU2, q, units={"gpu": ["0", "1"]})
+        s.idle("fake", ["0", "1"])
+        t1 = s.add(resources={"gpu": 1}, queue="train")
+        s.tick()
+        ev = s.add(resources={"gpu": 2}, queue="eval")
+        t2 = s.add(resources={"gpu": 1}, queue="train")
+        s.tick()
+        self.assertEqual(s.state(t2), "pending")      # gpu1 is reserved for eval
+        s.finish(s.t(t1)["run_id"])
+        s.tick()
+        self.assertEqual(s.state(ev), "running")
+        self.assertEqual(s.t(ev)["alloc"], {"gpu": ["0", "1"]})
+
+    def test_sensor_unknown_blocks(self):
+        s = Sim(GPU1, GQ, units={"gpu": ["0"]})
+        t = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertIn("unknown", s.t(t)["wait_reason"])
+
+
+class Services(unittest.TestCase):
+    def setup(self, units=("0",), services=SVC):
+        res = GPU2 if len(units) == 2 else GPU1
+        s = Sim(res, GQ, services=services, units={"gpu": list(units)})
+        s.idle("fake", list(units))
+        return s
+
+    def bring_up(self, s):
+        """Advance until every starting instance is launched, then mark them ready."""
+        s.tick()
+        for k, i in s.instances.items():
+            if i["state"] == "starting":
+                s.ready[k] = True
+        s.tick()
+
+    def test_start_reuse_and_gc(self):
+        s = self.setup()
+        a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        b = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.assertEqual(s.state(a), "preparing")
+        self.assertEqual(s.instances["a@gpu:0"]["state"], "planned")
+        self.bring_up(s)
+        self.assertEqual(s.state(a), "running")
+        launches = [r for r in s.launched if r.startswith("svc.")]
+        self.assertEqual(len(launches), 1)
+        s.finish(s.t(a)["run_id"])
+        s.tick()
+        s.tick()
+        self.assertEqual(s.state(b), "running")       # reused, no new instance launch
+        self.assertEqual(len([r for r in s.launched if r.startswith("svc.")]), 1)
+        env = task_launch(s.t(b), s.instances, s.cfg, "x")["env"]
+        self.assertEqual(env["JUEQ_SVC_A_PORT"], str(s.instances["a@gpu:0"]["port"]))
+        self.assertEqual(env["CUDA_VISIBLE_DEVICES"], "0")
+        s.finish(s.t(b)["run_id"])
+        s.tick()
+        s.tick(dt=601)
+        self.assertEqual(s.instances["a@gpu:0"]["state"], "stopping")
+
+    def test_evict_for_other_service(self):
+        s = self.setup()
+        a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.bring_up(s)
+        s.finish(s.t(a)["run_id"])
+        s.tick()
+        b = s.add(resources={"gpu": 1}, queue="gpu", needs=["b"])
+        s.tick()
+        self.assertEqual(s.state(b), "preparing")
+        self.assertEqual(s.instances["a@gpu:0"]["state"], "stopping")
+        self.assertEqual(s.instances["b@gpu:0"]["wait_for"], ["a@gpu:0"])
+        s.tick()                                       # a exits (Sim stops immediately)
+        self.assertNotIn("a@gpu:0", s.instances)
+        self.bring_up(s)
+        self.assertEqual(s.state(b), "running")
+
+    def test_prefers_free_unit_over_eviction(self):
+        s = self.setup(units=("0", "1"))
+        a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.bring_up(s)
+        s.finish(s.t(a)["run_id"])
+        s.tick()
+        c = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual(s.t(c)["alloc"], {"gpu": ["1"]})
+        self.assertEqual(s.instances["a@gpu:0"]["state"], "ready")
+
+    def test_fixed_port_conflict_waits(self):
+        svc = {"a": {"argv": ["srv"], "port": 8014, "ready": {"tcp": True}}}
+        s = self.setup(units=("0", "1"), services=svc)
+        q = {"gpu": {"defaults": {"resources": {"gpu": 1}}}}
+        s.cfg["queues"] = q
+        a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        b = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.assertEqual(s.state(a), "preparing")
+        self.assertEqual(s.state(b), "pending")
+        self.assertIn("port 8014 used by a@gpu:0", s.t(b)["wait_reason"])
+
+    def test_external_port_waits(self):
+        svc = {"a": {"argv": ["srv"], "port": 8014, "ready": {"tcp": True}}}
+        s = self.setup(services=svc)
+        s.external_ports = {8014}
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.assertIn("external", s.t(t)["wait_reason"])
+
+    def test_startup_timeout_fails_task_and_stops_instance(self):
+        s = self.setup()
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        s.tick()
+        s.tick(dt=700)
+        self.assertEqual(s.state(t), "failed")
+        self.assertTrue(s.t(t)["fail_reason"].startswith("service_error"))
+
+    def test_kill_while_preparing_drops_planned_instance(self):
+        s2 = self.setup()
+        t = s2.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s2.tick()
+        s2.intent("kill", t)
+        s2.tick()
+        self.assertEqual(s2.state(t), "killed")
+        self.assertNotIn("a@gpu:0", s2.instances)
+
+    def test_starting_instance_without_users_still_hard_holds_unit(self):
+        s = self.setup()
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        s.tick()                                        # instance starting
+        s.intent("kill", t)
+        s.tick()
+        c = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual(s.state(c), "pending")         # no double booking of gpu0
+        self.assertIn("used by a@gpu:0", s.t(c)["wait_reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()
