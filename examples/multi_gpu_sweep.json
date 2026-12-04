@@ -1,0 +1,18 @@
+{
+ "_comment": "Four-GPU workstation. Training jobs take one GPU each; evaluation needs two and has priority, and `reserve` stops single-GPU jobs from starving it. A tensorboard service is shared by all training jobs.",
+ "resources": {
+  "gpu": {"kind": "indexed", "units": "auto:nvidia", "env": "CUDA_VISIBLE_DEVICES",
+          "env_extra": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+          "idle": {"sensor": "nvidia", "for": "5m"}},
+  "cpu": {"kind": "counted", "capacity": 16}
+ },
+ "queues": {
+  "eval": {"priority": 10, "reserve": true, "defaults": {"resources": {"gpu": 2}}},
+  "train": {"defaults": {"resources": {"gpu": 1}}},
+  "default": {"defaults": {"resources": {"cpu": 1}}}
+ },
+ "services": {
+  "tb": {"argv": ["tensorboard", "--logdir", "runs", "--port", "{port}"], "port": "auto",
+         "ready": {"http": "/"}, "placement": "own", "resources": {"cpu": 1}, "keep_warm_s": "1d"}
+ }
+}

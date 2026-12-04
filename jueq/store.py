@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shutil
 import time
 
 from .util import FileLock, append_jsonl, iso, read_json, write_json
@@ -12,6 +13,10 @@ from .util import FileLock, append_jsonl, iso, read_json, write_json
 class Store:
     def __init__(self, root: str):
         self.root = root
+        if not os.path.isdir(root):
+            # task files hold the submitter's full environment (tokens, keys): owner-only
+            os.makedirs(root, mode=0o700, exist_ok=True)
+            os.chmod(root, 0o700)
         for d in ("tasks", "control", "runs", "logs", "state"):
             os.makedirs(os.path.join(root, d), exist_ok=True)
 
@@ -37,6 +42,26 @@ class Store:
 
     def save_task(self, task: dict) -> None:
         write_json(self.task_path(task["id"]), task)
+
+    def archive_task(self, task: dict) -> None:
+        """Move a finished task record to archive/ and drop its run control dirs (logs stay)."""
+        os.makedirs(self.p("archive", "tasks"), exist_ok=True)
+        os.replace(self.task_path(task["id"]), self.p("archive", "tasks", task["id"] + ".json"))
+        run_ids = [r["run_id"] for r in task.get("runs", [])]
+        run_ids += [rid for rid, _ in (task.get("hooks") or {}).get("runs", [])]
+        for rid in run_ids:
+            shutil.rmtree(self.run_dir(rid), ignore_errors=True)
+
+    def find_archived(self, ref: str) -> dict | None:
+        d = self.p("archive", "tasks")
+        if not os.path.isdir(d):
+            return None
+        for fn in sorted(os.listdir(d), reverse=True):
+            tid = fn[:-5]
+            if tid == ref or tid.split("_", 1)[0].lstrip("0") == ref.lstrip("0") \
+                    or tid.split("_", 1)[-1] == ref:
+                return read_json(os.path.join(d, fn))
+        return None
 
     def find_task(self, ref: str, tasks: dict | None = None) -> dict | None:
         """Resolve an id, a sequence number or a name (latest task with that name)."""

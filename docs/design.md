@@ -406,7 +406,8 @@ GPU 空闲不再是门，而是资源的 `idle` 属性（§6.3）。
 ## 9. 数据
 
 ```
-QROOT/                      默认 ~/.jueq，可用 JUEQ_ROOT 覆盖
+QROOT/                      默认 ~/.jueq，可用 JUEQ_ROOT 覆盖；新建时权限 0700（任务文件含提交者环境变量）
+  archive/tasks/<id>.json   `jueq prune` 归档的已结束任务（日志保留在 logs/）
   config.json               可选；缺省时零配置
   worker.lock  worker.log  seq
   state/queues.json  state/instances.json
@@ -489,6 +490,7 @@ jueq ls [--all] [-q QUEUE] [--json]       jueq show T        jueq log T [-f] [-n
 jueq mv T POS   jueq prio T P   jueq hold T   jueq release T   jueq rm T   jueq kill T
 jueq retry T    jueq pause [Q] [--now]   jueq resume [Q]
 jueq wait T... [--timeout D]           全部结束才返回；全部 done 退出码 0，否则 1，超时 2
+jueq prune [--older-than 30d]          归档已结束、且无未结束任务依赖的任务记录
 jueq res        jueq svc        jueq events [-n N]
 jueq worker start|stop|restart|status|ensure|run
 jueq config

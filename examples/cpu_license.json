@@ -1,0 +1,11 @@
+{
+ "_comment": "No GPU. A commercial solver has two licenses; heavy aggregation jobs wait until 22:00.",
+ "resources": {
+  "cpu": {"kind": "counted", "capacity": 32},
+  "license": {"kind": "counted", "capacity": 2}
+ },
+ "queues": {
+  "default": {"defaults": {"resources": {"cpu": 4}}},
+  "heavy": {"defaults": {"resources": {"cpu": 16}, "gates": ["time:22:00"]}}
+ }
+}

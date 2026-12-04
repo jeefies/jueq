@@ -1,0 +1,17 @@
+{
+ "_comment": "One GPU shared with other people. Evaluation tasks and their model server share the GPU, run strictly in order, and only start after the GPU has been free of other people's processes for 10 minutes. Downloads run in parallel on the CPU queue. Put examples/ on PYTHONPATH (or copy profile_catalog.py) for the plugin.",
+ "resources": {
+  "gpu": {"kind": "indexed", "units": "auto:nvidia", "env": "CUDA_VISIBLE_DEVICES",
+          "env_extra": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
+          "idle": {"sensor": "nvidia", "for": "10m"}},
+  "cpu": {"kind": "counted", "capacity": 4}
+ },
+ "queues": {
+  "gpu": {"barrier": true, "defaults": {"resources": {"gpu": 1}}},
+  "default": {"max_running": 2, "defaults": {"resources": {"cpu": 1}}}
+ },
+ "services": {
+  "llm": {"provider": "profile_catalog:ProfileCatalog",
+          "args": {"dir": "/proj/profiles", "server": "/proj/server.py"}}
+ }
+}

@@ -247,9 +247,29 @@ def cmd_ls(a):
         print(f"{b:<28} {'?':<8} {'BROKEN':<10}")
 
 
+def cmd_prune(a):
+    """Archive finished tasks older than --older-than (records move to archive/, logs stay)."""
+    _, store = _ctx()
+    from datetime import datetime
+    tasks = store.load_tasks()[0]
+    cutoff = time.time() - parse_duration(a.older_than)
+    needed = {d for t in tasks.values() if t["state"] not in TERMINAL for d in t["after"] + t["after_any"]}
+    victims = [t for t in tasks.values() if t["state"] in TERMINAL and t["id"] not in needed
+               and (t.get("hooks") or {}).get("state") != "pending"
+               and datetime.fromisoformat(t["history"][-1]["time"]).timestamp() < cutoff]
+    for t in sorted(victims, key=lambda t: t["seq"]):
+        print(("would archive " if a.dry_run else "archived ") + f"{t['id']} ({t['state']})")
+        if not a.dry_run:
+            store.archive_task(t)
+    print(f"{len(victims)} task(s){' (dry run)' if a.dry_run else ''}")
+
+
 def cmd_show(a):
     _, store = _ctx()
-    t = dict(_task(store, a.task))
+    t = store.find_task(a.task) or store.find_archived(a.task)
+    if t is None:
+        sys.exit(f"jueq: no task {a.task!r}")
+    t = dict(t)
     if not a.env:
         t["env"] = f"<{len(t['env'])} variables; --env to show>"
     print(json.dumps(t, ensure_ascii=False, indent=1))
@@ -474,6 +494,11 @@ def build_parser():
     s.add_argument("--timeout")
     s.add_argument("--interval", type=float, default=1.0)
     s.set_defaults(fn=cmd_wait)
+
+    s = sub.add_parser("prune", help="archive finished tasks (records -> archive/, logs kept)")
+    s.add_argument("--older-than", default="30d")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_prune)
 
     s = sub.add_parser("retry")
     s.add_argument("task")

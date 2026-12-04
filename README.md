@@ -14,6 +14,12 @@ A lightweight task queue for a single machine. Pure Python standard library; Lin
   file lock and writes the exit status. The worker can be `kill -9`ed or restarted at any time; it
   reconciles from disk on the next tick.
 - **Transparent**: all state is human-readable JSON under `~/.jueq` (override with `JUEQ_ROOT`).
+  Task files keep the submitter's full environment so jobs run exactly as submitted; the directory is
+  created owner-only (0700) because that environment may contain tokens.
+
+Ready-made configs: [examples/](examples/) — one shared GPU with a model server per task,
+a multi-GPU sweep with starvation protection, and a CPU/license setup; plus a sample service-catalog
+plugin.
 
 Design: [docs/design.md](docs/design.md) (Chinese).
 
@@ -43,6 +49,7 @@ a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` qu
 | `jueq wait T... [--timeout 2h]` | block until finished; exit 0 only if all are `done` (1 otherwise, 2 on timeout) |
 | `jueq pause [Q] [--now]`, `jueq resume [Q]` | pause queues (`--now` also stops running tasks and requeues them at the front) |
 | `jueq res`, `jueq svc`, `jueq events` | resources, service instances, decision log |
+| `jueq prune [--older-than 30d] [--dry-run]` | move old finished task records to `archive/` (logs kept; `show` still finds them) |
 | `jueq worker start\|stop\|restart\|status\|ensure\|run` | worker lifecycle (`stop`/`restart` leave running tasks alone; `ensure` is cron-friendly) |
 | `jueq config` | effective configuration and sensor status |
 
@@ -81,7 +88,7 @@ Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
 ## Tests
 
 ```sh
-python -m unittest tests.test_sched      # pure scheduler tests, any OS
+python -m unittest tests.test_sched tests.test_misc   # pure scheduler tests etc., any OS
 python -m unittest tests.test_linux      # real processes, Linux only, CPU only
 python -m unittest tests.test_crash      # crash injection at every write / side effect (~2 min)
 ```
