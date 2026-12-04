@@ -87,12 +87,22 @@ Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
 - Plugins: `"plugins": ["mymodule"]` where the module defines `JUEQ_SENSORS` / `JUEQ_GATES`;
   service catalogs via `{"provider": "mymodule:Catalog", "args": {...}}` (refs look like `llm/7b`).
 
+## Keeping the worker alive
+
+The worker is crash-only: killing it never affects running tasks, and a new worker reconciles from disk.
+To bring it back automatically after a reboot or crash, add a cron entry:
+
+```
+* * * * * JUEQ_ROOT=$HOME/.jueq /path/to/python -m jueq worker ensure >/dev/null 2>&1
+```
+
 ## Tests
 
 ```sh
 python -m unittest tests.test_sched tests.test_misc   # pure scheduler tests etc., any OS
 python -m unittest tests.test_linux      # real processes, Linux only, CPU only
 python -m unittest tests.test_crash      # crash injection at every write / side effect (~2 min)
+python -m tests.bench 2000 500           # tick cost with 2000 finished + 500 waiting tasks
 ```
 
 ## License

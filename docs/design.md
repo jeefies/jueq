@@ -187,13 +187,16 @@ plugins/nvidia：实现 Sensor 接口
 
 `decide` 内部固定顺序：
 
-1. **意图**：按文件名顺序应用。
+1. **意图**：按文件名顺序应用（`wake kill rm hold release mv prio pause resume svc_stop worker_stop`；重复应用无害，见 §11）。
 2. **任务收尾**：running 任务按 Run 状态推进（§6.2 观测表）。
 3. **实例**：推进每个实例的状态机；推进 preparing 任务（服务全就绪 → running；有服务失败 → failed）。
 4. **依赖传播**：依赖以非成功结束的 pending 任务 → blocked。
 5. **准入**：§6.5。
 6. **回收**：idle 满 `keep_warm_s` 的实例 → stopping。
-7. **等待原因**：只在变化时写盘。
+7. **hook**：为终态任务补发欠着的 hook（§6.2）。
+8. **等待原因**：只在变化时写盘（贯穿第 3、5 步）。
+
+单个任务在准入中出错（如门插件缺失）只影响它自己：`wait_reason = "error: …"`，记 `task_error` 事件。复用已就绪的实例时，任务在同一拍内直接启动。
 
 拍长：常规 `tick_s=30`；存在 preparing、stopping、starting 时 `fast_tick_s=2`；两拍之间每秒检查 `control/` 是否有新文件，有则立即开始下一拍。
 
@@ -387,7 +390,7 @@ GPU 空闲不再是门，而是资源的 `idle` 属性（§6.3）。
 | `model.py` | Task / Instance 数据、状态、迁移表 |
 | `util.py` | 原子写、文件锁、时长解析、时间 |
 | `config.py` | 配置加载、默认值、插件加载、零配置 |
-| `store.py` | QROOT 读写：任务、实例、队列、意图、事件、序号 |
+| `store.py` | QROOT 读写：任务、实例、队列、意图、事件、序号、归档；worker 读任务走 (inode, mtime, size) 解析缓存，返回对象只读 |
 | `alloc.py` | 可用量计算、单元选择、预留（纯） |
 | `services.py` | 目录、服务规格、实例键、准入时的服务规划（纯）、就绪探针（I/O） |
 | `gates.py` | 门的解析、probe、check |
@@ -430,6 +433,7 @@ QROOT/                      默认 ~/.jueq，可用 JUEQ_ROOT 覆盖；新建时
  "state": "running", "alloc": {"gpu": ["0"]}, "services": ["llm/E2B@gpu:0"],
  "wait_reason": null, "fail_reason": null, "stop_request": null,
  "attempt": 1, "launches": 1, "run_id": "0042_eval.1",
+ "hooks": null,   // 终态后: {"state": "pending"|"done", "time": …, "runs": [["hook.0042_eval.1.0", "echo …"]]}
  "runs": [{"run_id": "0042_eval.1", "start": "...", "end": null, "exit": null, "reason": null,
            "alloc": {"gpu": ["0"]}, "services": [{"key": "llm/E2B@gpu:0", "port": 8014, "run_id": "svc...."}]}],
  "history": [{"time": "...", "from": null, "to": "pending", "why": "add"}]}
