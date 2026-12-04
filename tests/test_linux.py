@@ -110,7 +110,10 @@ class _E2EBase(unittest.TestCase):
 
     def tearDown(self):
         subprocess.run([sys.executable, "-m", "jueq", "pause", "--now"], env=self.env, capture_output=True)
-        time.sleep(1)
+        wait_for(lambda: not any(t["state"] in ("running", "preparing")
+                                 for t in map(self.task, self.task_ids())), timeout=20)
+        self.q("svc", "stop", check=False)
+        wait_for(lambda: not read_json(os.path.join(self.root, "state", "instances.json"), {}), timeout=20)
         self.q("worker", "stop", check=False)
         shutil.rmtree(self.root, ignore_errors=True)
 
@@ -126,6 +129,9 @@ class _E2EBase(unittest.TestCase):
 
     def add(self, *args):
         return self.q("add", *args).split()[0]
+
+    def task_ids(self):
+        return [f[:-5] for f in os.listdir(os.path.join(self.root, "tasks")) if f.endswith(".json")]
 
 
 @unittest.skipUnless(LINUX, "needs Linux")

@@ -237,6 +237,25 @@ class Services(unittest.TestCase):
         s.tick(dt=601)
         self.assertEqual(s.instances["a@gpu:0"]["state"], "stopping")
 
+    def test_manual_svc_stop_spares_instances_in_use(self):
+        s = self.setup(units=("0", "1"))
+        a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.bring_up(s)
+        s.finish(s.t(a)["run_id"])
+        s.tick()
+        b = s.add(resources={"gpu": 1}, queue="gpu", needs=["b"])
+        s.tick()
+        self.bring_up(s)
+        self.assertEqual(s.state(b), "running")
+        s.intent("svc_stop")
+        plan = s.tick()
+        self.assertEqual(plan.consumed[0][1], "stopping a@gpu:0")
+        self.assertEqual(s.instances["b@gpu:1"]["state"], "ready")
+        s.intent("svc_stop", "b@gpu:1")
+        plan = s.tick()
+        self.assertTrue(plan.consumed[0][1].startswith("error"))
+
     def test_evict_for_other_service(self):
         s = self.setup()
         a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])

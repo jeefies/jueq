@@ -109,6 +109,8 @@ def cmd_add(a):
         for ref in needs:
             try:
                 cat.spec(ref)
+            except KeyError:
+                sys.exit(f"jueq add: unknown service {ref!r} (have: {', '.join(cat.refs()) or 'none'})")
             except Exception as e:
                 sys.exit(f"jueq add: service {ref!r}: {e}")
     gates = list(d.get("gates", [])) + (a.gate or [])
@@ -313,12 +315,22 @@ def cmd_res(a):
             for src in (i.get("units") or {}, i.get("alloc") or {}):
                 if name in src:
                     holders.append(f"{k}={src[name]}")
-        cap = r["capacity"] if r["kind"] == "counted" else r["units"]
-        print(f"{name:<10} {r['kind']:<8} {cap}  idle={r.get('idle')}\n    held by: {', '.join(holders) or '-'}")
+        if r["kind"] == "counted":
+            cap = f"capacity {r['capacity']}"
+        else:
+            cap = "units " + (",".join(r["units"]) if isinstance(r["units"], list) else r["units"])
+        idle = r.get("idle")
+        rule = f"; needs {fmt_duration(idle['for_s'])} free of other users ({idle['sensor']})" if idle else ""
+        print(f"{name}: {r['kind']}, {cap}{rule}\n    held by: {', '.join(holders) or '-'}")
 
 
 def cmd_svc(a):
     _, store = _ctx()
+    if a.action == "stop":
+        if _send(store, "svc_stop", a.key, wait=10):
+            ev = [e for e in store.read_events(20) if e.get("verb") == "svc_stop"]
+            print(ev[-1]["result"] if ev else "ok")
+        return
     tasks = store.load_tasks()[0]
     from .model import instance_users
     users = instance_users(tasks.values())
@@ -412,6 +424,10 @@ def _stop_worker(store):
         time.sleep(0.2)
         if not worker_running(store):
             print("worker stopped (running tasks keep running)")
+            live = store.load_instances()
+            if live:
+                print(f"note: {len(live)} service instance(s) still running: {', '.join(live)}; "
+                      "they are reclaimed when a worker runs again (or `jueq svc stop` first)")
             return
     sys.exit("worker did not stop in time")
 
@@ -504,7 +520,10 @@ def build_parser():
     s.add_argument("task")
     s.set_defaults(fn=cmd_retry)
     sub.add_parser("res").set_defaults(fn=cmd_res)
-    sub.add_parser("svc").set_defaults(fn=cmd_svc)
+    s = sub.add_parser("svc", help="list service instances; `svc stop [KEY]` stops idle ones")
+    s.add_argument("action", nargs="?", choices=["ls", "stop"], default="ls")
+    s.add_argument("key", nargs="?")
+    s.set_defaults(fn=cmd_svc)
     s = sub.add_parser("events")
     s.add_argument("-n", "--lines", type=int, default=30)
     s.set_defaults(fn=cmd_events)

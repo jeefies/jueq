@@ -102,7 +102,8 @@ class _Decider:
             except Exception as e:  # never let one bad intent stop the worker
                 result = f"error: {e}"
             self.p.consumed.append((path, result))
-            self.p.events.append(("intent", {"verb": verb, "target": ref, "result": result}))
+            if verb != "wake":
+                self.p.events.append(("intent", {"verb": verb, "target": ref, "result": result}))
 
     def apply_intent(self, verb, ref, args):
         if verb == "wake":
@@ -126,6 +127,24 @@ class _Decider:
                         self.front(t)
                         self.go(t, "pending", "pause --now")
             return "ok"
+        if verb == "svc_stop":
+            users = instance_users(self.tasks.values())
+            keys = [ref] if ref else [k for k, i in self.inst.items() if i["state"] == "ready"]
+            stopped = []
+            for k in keys:
+                i = self.inst.get(k)
+                if i is None:
+                    return f"error: no instance {k}"
+                if users.get(k):
+                    if ref:
+                        return f"error: {k} is in use by {', '.join(users[k])}"
+                    continue
+                if i["state"] in ("ready", "starting"):
+                    i.update(state="stopping", stop_request="manual")
+                    self.inst_changed()
+                    self.effect("stop", i["run_id"])
+                    stopped.append(k)
+            return f"stopping {', '.join(stopped) or 'nothing'}"
         t = self.tasks.get(ref)
         if t is None:
             return f"error: no task {ref}"
