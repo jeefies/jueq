@@ -33,6 +33,7 @@ class _Decider:
         self.propagate_blocked()
         self.admit()
         self.gc()
+        self.fire_hooks()
         return self.p
 
     def touch(self, t):
@@ -66,10 +67,31 @@ class _Decider:
         t["order"] = min(orders + [t["order"]]) - 1
 
     def hooks(self, t):
+        """Record the hooks owed for this terminal state; fire_hooks() launches them (level-triggered)."""
         cmds = list(t.get("on_end") or []) + list(self.cfg.get("hooks", {}).get("on_end", []))
-        for i, cmd in enumerate(cmds):
-            rid = f"hook.{t['id']}.{t['launches']}.{i}"
-            self.effect("launch", rid, hook_launch(t, cmd, self.log(rid), self.s.now))
+        if cmds:
+            t["hooks"] = {"state": "pending", "time": self.s.now,
+                          "runs": [[f"hook.{t['id']}.{t['launches']}.{i}", c] for i, c in enumerate(cmds)]}
+
+    def fire_hooks(self):
+        """Launch every owed hook whose Run does not exist yet; mark done once all exist.
+        Survives a crash between saving the terminal state and launching (I1)."""
+        for t in self.tasks.values():
+            h = t.get("hooks")
+            if not h or h["state"] != "pending":
+                continue
+            missing, unconfirmed = [], 0
+            for rid, c in h["runs"]:
+                rs = self.s.runs.get(rid, {"state": "absent"})
+                if rs["state"] == "absent" or (rs["state"] == "lost" and not rs.get("started")):
+                    missing.append((rid, c))
+                elif rs["state"] == "starting":     # spec written, runner not proven alive yet
+                    unconfirmed += 1
+            if not missing and not unconfirmed:
+                h["state"] = "done"
+                self.touch(t)
+            for rid, cmd in missing:
+                self.effect("launch", rid, hook_launch(t, cmd, self.log(rid), h["time"]))
 
     # ---------------------------------------------------------------- 1. intents
     def intents(self):
@@ -214,7 +236,8 @@ class _Decider:
         for key, i in list(self.inst.items()):
             rs = self.s.runs.get(i["run_id"], {"state": "absent"}) if i["run_id"] else {"state": "absent"}
             st = i["state"]
-            dead = rs["state"] in ("exited", "lost")
+            never_started = rs["state"] == "absent" or (rs["state"] == "lost" and not rs.get("started"))
+            dead = rs["state"] == "exited" or (rs["state"] == "lost" and rs.get("started"))
             if st == "planned":
                 if not users.get(key):
                     self.drop(key, "no users")
@@ -236,10 +259,10 @@ class _Decider:
                     i.update(state="stopping", stop_request="timeout", outcome="failed")
                     self.inst_changed()
                     self.effect("stop", i["run_id"])
-                elif rs["state"] == "absent":
+                elif never_started:            # crash between saving state and starting the runner
                     self.launch_instance(i)
             elif st == "ready":
-                if dead or rs["state"] == "absent":
+                if dead or never_started:
                     self.drop(key, "exited unexpectedly")
                 elif users.get(key):
                     if i["idle_since"] is not None:
@@ -249,7 +272,7 @@ class _Decider:
                     i["idle_since"] = self.s.now
                     self.inst_changed()
             elif st == "stopping":
-                if dead or rs["state"] == "absent":
+                if dead or never_started:
                     self.drop(key, f"stopped ({i['stop_request']})")
                 else:
                     self.effect("stop", i["run_id"])
@@ -330,28 +353,38 @@ class _Decider:
                          key=lambda t: sort_key(t, queues))
         for t in pending:
             q = queues.get(t["queue"], {})
-            r, contended = self.check(t, q, qstate, active, barrier, view)
+            try:
+                r, contended = self.try_admit(t, q, qstate, active, barrier, view, free, ports, users)
+            except Exception as e:      # one malformed task must not stall the whole queue
+                r, contended = f"error: {type(e).__name__}: {e}", False
+                self.p.events.append(("task_error", {"task": t["id"], "error": r}))
             if r is None:
-                alloc, evict, why = free.choose(t["resources"], self.unit_ok, self.ranker(t))
-                if alloc is None:
-                    r, contended = why, True
-                else:
-                    ok, why, keys, new, ev2 = plan_services(t, alloc, self.s, self.inst, users,
-                                                            free, ports, self.unit_ok)
-                    if not ok:
-                        r, contended = why, True
-                    else:
-                        self.admitted(t, alloc, keys, new, sorted(set(evict) | set(ev2)
-                                                                   | self.extra_evict(t, alloc, free)),
-                                      free, ports)
-                        active[t["queue"]] = active.get(t["queue"], 0) + 1
-                        users = instance_users(self.tasks.values())
-                        continue
+                active[t["queue"]] = active.get(t["queue"], 0) + 1
+                users = instance_users(self.tasks.values())
+                continue
             self.reason(t, r)
             if q.get("barrier"):
                 barrier.setdefault(t["queue"], t["id"])
             if contended and q.get("reserve"):
                 free.reserve(t["resources"], self.unit_ok)
+
+    def try_admit(self, t, q, qstate, active, barrier, view, free, ports, users):
+        """Returns (None, _) if admitted, else (wait reason, whether it lost on resources)."""
+        r, contended = self.check(t, q, qstate, active, barrier, view)
+        if r is not None:
+            return r, contended
+        unknown = [k for k in t["resources"] if k not in self.cfg["resources"]]
+        if unknown:
+            return f"unknown resource {', '.join(unknown)}", False
+        alloc, evict, why = free.choose(t["resources"], self.unit_ok, self.ranker(t))
+        if alloc is None:
+            return why, True
+        ok, why, keys, new, ev2 = plan_services(t, alloc, self.s, self.inst, users, free, ports, self.unit_ok)
+        if not ok:
+            return why, True
+        self.admitted(t, alloc, keys, new,
+                      sorted(set(evict) | set(ev2) | self.extra_evict(t, alloc, free)), free, ports)
+        return None, False
 
     def check(self, t, q, qstate, active, barrier, view):
         for d in t["after"]:
@@ -400,6 +433,10 @@ class _Decider:
             self.inst_changed()
             self.effect("stop", i["run_id"])
             self.p.events.append(("instance", {"key": k, "action": "evict", "for": t["id"]}))
+        for k in keys:
+            own = (self.inst.get(k) or {}).get("alloc") or {}
+            if k not in new and own:     # reused idle `own` instance: no longer evictable this tick
+                free.hold({r: v for r, v in own.items() if r in free.indexed}, k)
         for k, i in new.items():
             i["wait_for"] = sorted(set(i["wait_for"]) | set(evict))
             self.inst[k] = i
@@ -411,7 +448,7 @@ class _Decider:
         free.take(alloc, t["id"])
         self.go(t, "preparing", "admitted")
         t["alloc"], t["services"] = alloc, keys
-        if not keys:
+        if all(self.inst[k]["state"] == "ready" for k in keys):   # no services, or all reused
             self.start_task(t)
 
     # ---------------------------------------------------------------- 6. gc

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,17 +24,21 @@ def proc_start(pid: int):
 
 
 class LocalBackend:
-    def __init__(self, root: str):
+    def __init__(self, root: str, starting_grace_s: float = STARTING_GRACE_S):
         self.runs = os.path.join(root, "runs")
+        self.grace = starting_grace_s
         self.children: list = []
 
     def _d(self, run_id, *f):
         return os.path.join(self.runs, run_id, *f)
 
     def launch(self, run_id: str, spec: dict) -> None:
-        """Idempotent: a run whose spec.json exists has already been launched."""
+        """Idempotent: a run that exists is left alone; a run that never got going is redone."""
         if os.path.exists(self._d(run_id, "spec.json")):
-            return
+            st = self.probe(run_id)
+            if not (st["state"] == "lost" and not st["started"]):
+                return
+            shutil.rmtree(self._d(run_id), ignore_errors=True)   # crashed between spec and runner
         os.makedirs(self._d(run_id), exist_ok=True)
         write_json(self._d(run_id, "spec.json"), spec)
         env = dict(os.environ)
@@ -62,7 +67,7 @@ class LocalBackend:
             return {"state": "running", "started": has_proc}
         if has_proc:
             return {"state": "lost", "started": True}
-        if time.time() - os.path.getmtime(spec_path) < STARTING_GRACE_S:
+        if time.time() - os.path.getmtime(spec_path) < self.grace:
             return {"state": "starting", "started": False}
         return {"state": "lost", "started": False}
 

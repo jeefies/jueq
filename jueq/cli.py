@@ -63,6 +63,19 @@ def _git(cwd):
         return None
 
 
+def default_name(argv) -> str:
+    """'python train.py --lr 1' -> 'train'; 'sh -c "..."' -> 'sh'; './run.sh' -> 'run'."""
+    for x in argv[1:]:
+        if x.startswith("-"):
+            if x in ("-c", "-m"):
+                break
+            continue
+        if "/" in x or os.path.splitext(x)[1] in (".py", ".sh", ".bash", ".R", ".jl", ".lua", ".pl"):
+            return safe_name(os.path.splitext(os.path.basename(x))[0])[:24] or "task"
+        break
+    return safe_name(os.path.splitext(os.path.basename(argv[0]))[0])[:24] or "task"
+
+
 def _csv(values):
     return [x for v in values or [] for x in v.split(",") if x]
 
@@ -123,9 +136,7 @@ def cmd_add(a):
         k, _, v = kv.partition("=")
         env[k] = v
     seq = store.alloc_seq()
-    base = a.name or os.path.splitext(os.path.basename(next(
-        (x for x in a.argv[1:] if not x.startswith("-")), a.argv[0])))[0]
-    name = a.name or f"{safe_name(base)[:24]}"
+    name = a.name or default_name(a.argv)
     t = new_task(
         id=f"{seq:04d}_{safe_name(name)[:40]}", seq=seq, name=name, argv=list(a.argv), cwd=cwd, env=env,
         queue=qname, resources=resources, needs=needs, gates=gates, priority=a.priority,
@@ -158,6 +169,26 @@ def cmd_retry(a):
     store.save_task(t)
     store.put_intent("wake")
     print(t["id"])
+
+
+def cmd_wait(a):
+    """Block until all given tasks are terminal. Exit 0 if all done, 1 if any is not, 2 on timeout."""
+    _, store = _ctx()
+    ids = [_task(store, r)["id"] for r in a.tasks]
+    end = time.time() + parse_duration(a.timeout) if a.timeout else None
+    while True:
+        tasks = store.load_tasks()[0]
+        states = {i: tasks[i]["state"] for i in ids}
+        if all(s in TERMINAL for s in states.values()):
+            break
+        if end and time.time() > end:
+            for i, s in states.items():
+                print(f"{i}: {s}")
+            sys.exit(2)
+        time.sleep(a.interval)
+    for i, s in states.items():
+        print(f"{i}: {s}" + ("" if s == "done" else f" ({tasks[i].get('fail_reason') or ''})"))
+    sys.exit(0 if all(s == "done" for s in states.values()) else 1)
 
 
 # ---------------------------------------------------------------------- views
@@ -326,31 +357,43 @@ def cmd_worker(a):
         info = read_json(store.p("worker.json"), {})
         print(f"running pid={info.get('pid')} since {info.get('start')}" if running else "not running")
         sys.exit(0 if running else 3)
-    if a.action in ("start", "ensure"):
+    if a.action in ("stop", "restart"):
         if running:
+            _stop_worker(store)
+        elif a.action == "stop":
+            print("not running")
+    if a.action in ("start", "ensure", "restart"):
+        if running and a.action != "restart":
             if a.action == "start":
                 print("already running")
             return
-        log = open(store.p("worker.log"), "ab")
+        _start_worker(store)
+
+
+def _start_worker(store):
+    env = dict(os.environ)       # make the package importable even when not pip-installed
+    pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (pkg_parent, env.get("PYTHONPATH")) if p)
+    env["JUEQ_ROOT"] = store.root
+    with open(store.p("worker.log"), "ab") as log:
         subprocess.Popen([sys.executable, "-m", "jueq", "worker", "run"], start_new_session=True,
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
-        for _ in range(50):
-            time.sleep(0.1)
-            if worker_running(store):
-                print(f"worker started (log: {store.p('worker.log')})")
-                return
-        sys.exit("worker did not start; see " + store.p("worker.log"))
-    if a.action == "stop":
-        if not running:
-            print("not running")
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, env=env)
+    for _ in range(100):
+        time.sleep(0.1)
+        if worker_running(store):
+            print(f"worker started (log: {store.p('worker.log')})")
             return
-        store.put_intent("worker_stop")
-        for _ in range(100):
-            time.sleep(0.2)
-            if not worker_running(store):
-                print("worker stopped (running tasks keep running)")
-                return
-        sys.exit("worker did not stop in time")
+    sys.exit("worker did not start; see " + store.p("worker.log"))
+
+
+def _stop_worker(store):
+    store.put_intent("worker_stop")
+    for _ in range(150):
+        time.sleep(0.2)
+        if not worker_running(store):
+            print("worker stopped (running tasks keep running)")
+            return
+    sys.exit("worker did not stop in time")
 
 
 def cmd_config(a):
@@ -426,6 +469,12 @@ def build_parser():
             s.add_argument("--now", action="store_true")
         s.set_defaults(fn=cmd_intent, verb=verb)
 
+    s = sub.add_parser("wait", help="block until tasks finish; exit 0 only if all are done")
+    s.add_argument("tasks", nargs="+")
+    s.add_argument("--timeout")
+    s.add_argument("--interval", type=float, default=1.0)
+    s.set_defaults(fn=cmd_wait)
+
     s = sub.add_parser("retry")
     s.add_argument("task")
     s.set_defaults(fn=cmd_retry)
@@ -435,7 +484,7 @@ def build_parser():
     s.add_argument("-n", "--lines", type=int, default=30)
     s.set_defaults(fn=cmd_events)
     s = sub.add_parser("worker")
-    s.add_argument("action", choices=["start", "stop", "status", "ensure", "run"])
+    s.add_argument("action", choices=["start", "stop", "restart", "status", "ensure", "run"])
     s.set_defaults(fn=cmd_worker)
     sub.add_parser("config").set_defaults(fn=cmd_config)
     return p

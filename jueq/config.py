@@ -16,7 +16,7 @@ DEFAULTS = {
     "plugins": [],
     "allow_pids": [],
     "tick_s": 30, "fast_tick_s": 2, "grace_s": 60, "sample_s": 60, "release_grace_s": 60,
-    "keep_warm_s": 600, "startup_timeout_s": 600, "port_range": [20000, 29999],
+    "keep_warm_s": 600, "startup_timeout_s": 600, "launch_grace_s": 30, "port_range": [20000, 29999],
     "lost_policy": "mark", "hooks": {"on_end": []},
 }
 
@@ -114,7 +114,7 @@ def normalize(cfg: dict) -> dict:
     if cfg["default_queue"] not in cfg["queues"]:
         cfg["default_queue"] = sorted(cfg["queues"])[0]
     for k in ("tick_s", "fast_tick_s", "grace_s", "sample_s", "release_grace_s",
-              "keep_warm_s", "startup_timeout_s"):
+              "keep_warm_s", "startup_timeout_s", "launch_grace_s"):
         cfg[k] = parse_duration(cfg[k])
     return cfg
 

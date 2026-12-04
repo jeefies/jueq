@@ -13,7 +13,8 @@ class Sim:
         cfg = {"resources": copy.deepcopy(resources), "queues": copy.deepcopy(queues),
                "default_queue": next(iter(queues)), "services": services or {},
                "tick_s": 30, "fast_tick_s": 2, "grace_s": 60, "sample_s": 60, "release_grace_s": 60,
-               "keep_warm_s": 600, "startup_timeout_s": 600, "port_range": [20000, 20100],
+               "keep_warm_s": 600, "startup_timeout_s": 600, "launch_grace_s": 30,
+               "port_range": [20000, 20100],
                "lost_policy": "mark", "hooks": {"on_end": []}, "root": "/tmp/jueq-sim"}
         cfg.update(cfg_over)
         self.cfg = normalize(cfg)

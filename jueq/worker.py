@@ -22,7 +22,7 @@ class Worker:
     def __init__(self, cfg, store=None, backend=None, hub=None, clock=time.time):
         self.cfg, self.clock = cfg, clock
         self.store = store or Store(cfg["root"])
-        self.backend = backend or LocalBackend(cfg["root"])
+        self.backend = backend or LocalBackend(cfg["root"], cfg["launch_grace_s"])
         sensor_classes, self.gate_classes = load_plugins(cfg)
         if hub is None:
             hub = SensorHub({n: make_sensor(n, cfg, sensor_classes) for n in referenced_sensors(cfg)})
@@ -46,6 +46,8 @@ class Worker:
         instances = st.load_instances()
         run_ids = [t["run_id"] for t in tasks.values() if t["state"] == "running" and t["run_id"]]
         run_ids += [i["run_id"] for i in instances.values() if i.get("run_id")]
+        run_ids += [rid for t in tasks.values() if (t.get("hooks") or {}).get("state") == "pending"
+                    for rid, _ in t["hooks"]["runs"]]
         runs = {r: self.backend.probe(r) for r in run_ids}
         self.backend.reap()
 
@@ -108,17 +110,17 @@ class Worker:
     # ------------------------------------------------------------------ act
     def act(self, plan) -> None:
         st = self.store
-        for t in plan.tasks.values():                      # P1: state first ...
-            st.save_task(t)
+        # P1: all state before any side effect. Instances go first: a task may only refer to
+        # instances that are already on disk (an orphan planned instance is dropped harmlessly,
+        # a task pointing at a missing instance would be failed).
         if plan.instances_changed:
             st.save_instances(plan.instances)
         if plan.queues_changed:
             st.save_queues_state(plan.queues_state)
+        for t in plan.tasks.values():
+            st.save_task(t)
         for path, _ in plan.consumed:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+            st.consume_intent(path)
         for e in plan.effects:                             # ... then side effects
             try:
                 if e[0] == "launch":

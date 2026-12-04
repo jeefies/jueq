@@ -163,7 +163,8 @@ observe()：读 tasks / instances / queues / intents；backend.probe 每个相�
      │ Snapshot
 decide()：纯函数 → Plan{改动的任务, 改动的实例, 队列状态, 已处理意图, 副作用列表, 事件}
      │
-act()：  ① 写状态文件 ② 删除已处理的意图 ③ 执行副作用（stop、launch、hook）④ 追加事件
+act()：  ① 写状态文件（先实例表与队列状态，后任务文件：任务只会引用已落盘的实例）
+        ② 删除已处理的意图 ③ 执行副作用（stop、launch）④ 追加事件
 ```
 
 ### 5.3 模块与依赖
@@ -219,10 +220,14 @@ runs/<run_id>/
 | 有 exit.json | `exited`（锁仍被持有则附带"残留进程"标记） |
 | 锁被持有 | `running`（无 proc.json 时为启动中，同样视为 running） |
 | 有 proc.json | `lost`（锁已释放且无退出文件：机器重启或被整组 kill -9） |
-| spec.json 写出 < 30 s | `starting` |
+| spec.json 写出 < `launch_grace_s`（默认 30 s） | `starting` |
 | 否则 | `lost`（runner 未能起来） |
 
 **决策对各状态的反应**（任务）：`absent` → 若无 stop_request 则发起 launch（幂等补做）；`running` → 若有 stop_request 则发 stop（幂等）；`exited` → 收尾；`lost` → 若启动计数对应的 Run 从未写出 proc.json，则回 pending 且不计重试，否则按 `lost_policy` 处理。
+
+**从未起来的 Run**（`absent`，或 `lost` 且未写出 proc.json——worker 恰好崩在写 spec.json 与启动 runner 之间）：实例与 hook 用**同一个 run_id** 重新 launch，后端会先清掉残留目录；任务则回 pending、换新 run_id。`starting` 状态不算"已启动"：hook 只有在其 runner 确实起来后才记为完成。
+
+**hook 是状态驱动的**：任务进入终态时只在任务文件里记下欠着的 hook（`hooks: {state: pending, runs: [[run_id, cmd], …]}`），之后每一拍补发缺失的，全部确认启动后记为 `done`。因此崩溃不会丢 hook，也不会重复执行。
 
 ### 6.3 资源
 
@@ -455,6 +460,8 @@ QROOT/                      默认 ~/.jueq，可用 JUEQ_ROOT 覆盖
 |---|---|
 | worker 在任意时刻被 kill -9 | 下一拍对账；Run 不受影响 |
 | 写完状态、启动 Run 之前崩溃 | Run 为 `absent` → 补做 launch |
+| 写完 spec.json、runner 未起来时崩溃 | 超过 `launch_grace_s` 后为"lost 且未启动" → 同一 run_id 重新 launch（任务换新 run_id） |
+| 某个任务的声明出错（门插件被移除等） | 该任务的 `wait_reason` 为 `error: …`，记 `task_error` 事件，其他任务照常调度 |
 | runner 已拿锁、未写 proc.json | 锁被持有 → `running`，不会被误判 |
 | runner 被 kill -9，子进程仍在 | 锁仍被持有 → `running`；停止走兜底；结束后 `lost` |
 | 机器重启 | 锁全部释放、无 exit.json → `lost` / 实例消失 |
@@ -481,8 +488,9 @@ jueq add [-q QUEUE] [--res NAME=N ...] [--needs REF,...] [--gate G ...] [--after
 jueq ls [--all] [-q QUEUE] [--json]       jueq show T        jueq log T [-f] [-n N]
 jueq mv T POS   jueq prio T P   jueq hold T   jueq release T   jueq rm T   jueq kill T
 jueq retry T    jueq pause [Q] [--now]   jueq resume [Q]
+jueq wait T... [--timeout D]           全部结束才返回；全部 done 退出码 0，否则 1，超时 2
 jueq res        jueq svc        jueq events [-n N]
-jueq worker start|stop|status|ensure|run
+jueq worker start|stop|restart|status|ensure|run
 jueq config
 ```
 
@@ -496,7 +504,7 @@ jueq config
   "sensors": {"nvidia": {"foreign_mem_gb": 1.0, "idle_util_pct": 5}},
   "plugins": [], "allow_pids": [],
   "tick_s": 30, "fast_tick_s": 2, "grace_s": 60, "sample_s": 60, "release_grace_s": 60,
-  "keep_warm_s": 600, "startup_timeout_s": 600, "port_range": [20000, 29999],
+  "keep_warm_s": 600, "startup_timeout_s": 600, "launch_grace_s": 30, "port_range": [20000, 29999],
   "lost_policy": "mark", "hooks": {"on_end": []}
 }
 ```
@@ -512,7 +520,7 @@ jueq config
 | 单元 | alloc、sched.decide、服务规划、门、迁移表 | 任意 |
 | 场景 | 假后端 + 假传感器驱动 worker 多拍：复用/驱逐、barrier、reserve、外部占用、干预 | 任意 |
 | 集成 | 真实 runner：退出码、超时、停止、锁继承、kill -9 runner | Linux（CI） |
-| 崩溃 | act 每一步前后中止后重启，状态合法、不重复启动 | Linux |
+| 崩溃 | `tests/test_crash.py`：在每次状态写入、意图删除、事件追加、launch（含"写完 spec 未起 runner"）、stop 的前后注入崩溃（约 40 个点），重启后任务恰好执行一次、hook 恰好一次、服务实例最终回收 | Linux |
 
 ---
 

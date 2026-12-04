@@ -317,5 +317,65 @@ class Services(unittest.TestCase):
         self.assertIn("used by a@gpu:0", s.t(c)["wait_reason"])
 
 
+class Robustness(unittest.TestCase):
+    def test_hooks_are_level_triggered(self):
+        s = Sim(CPU, Q)
+        t = s.add(resources={"cpu": 1}, on_end=["echo done"])
+        s.tick()
+        s.finish(s.t(t)["run_id"], 0)
+        s.tick()
+        hook = f"hook.{t}.1.0"
+        self.assertIn(hook, s.launched)
+        self.assertEqual(s.t(t)["hooks"]["state"], "pending")
+        del s.runs[hook]                 # crash: state saved, hook never launched
+        s.launched.clear()
+        s.tick()
+        self.assertEqual(s.launched, [hook])
+        s.launched.clear()
+        s.tick()
+        self.assertEqual(s.launched, [])
+        self.assertEqual(s.t(t)["hooks"]["state"], "done")
+
+    def test_instance_launch_that_never_started_is_retried(self):
+        s = Sim(GPU1, GQ, services=SVC, units={"gpu": ["0"]})
+        s.idle("fake", ["0"])
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        s.tick()
+        rid = s.instances["a@gpu:0"]["run_id"]
+        s.runs[rid] = {"state": "lost", "started": False}   # spec written, runner never came up
+        s.launched.clear()
+        s.tick()
+        self.assertEqual(s.launched, [rid])
+        self.assertEqual(s.state(t), "preparing")
+
+    def test_bad_task_does_not_stall_queue(self):
+        s = Sim(CPU, Q)
+        bad = s.add(resources={"cpu": 1}, gates=["nosuch:1"])
+        good = s.add(resources={"cpu": 1})
+        s.tick()
+        self.assertTrue(s.t(bad)["wait_reason"].startswith("error"))
+        self.assertEqual(s.state(good), "running")
+
+    def test_reused_own_instance_not_evicted_same_tick(self):
+        res = {"gpu": {"kind": "indexed", "units": ["0"]}, "cpu": {"kind": "counted", "capacity": 4}}
+        svc = {"s": {"argv": ["srv"], "placement": "own", "resources": {"gpu": 1}, "ready": {"tcp": True}}}
+        s = Sim(res, Q, services=svc, units={"gpu": ["0"]})
+        x = s.add(resources={"cpu": 1}, needs=["s"])
+        s.tick()
+        s.tick()
+        s.ready["s"] = True
+        s.tick()
+        s.finish(s.t(x)["run_id"])
+        s.tick()
+        self.assertEqual(s.instances["s"]["state"], "ready")      # idle now
+        a = s.add(resources={"cpu": 1}, needs=["s"])
+        b = s.add(resources={"gpu": 1, "cpu": 1})
+        s.tick()
+        self.assertEqual(s.state(a), "running")
+        self.assertEqual(s.state(b), "pending")
+        self.assertEqual(s.instances["s"]["state"], "ready")
+
+
 if __name__ == "__main__":
     unittest.main()

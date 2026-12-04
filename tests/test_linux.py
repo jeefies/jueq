@@ -99,11 +99,12 @@ class RunnerBackend(unittest.TestCase):
         self.assertEqual(st["exit"]["reason"], "spawn_error")
 
 
-@unittest.skipUnless(LINUX, "needs Linux")
-class EndToEnd(unittest.TestCase):
-    def setUp(self):
-        self.root = tempfile.mkdtemp(prefix="jueq-e2e-")
-        write_json(os.path.join(self.root, "config.json"), CONFIG)
+class _E2EBase(unittest.TestCase):
+    """Helpers only: a worker on a private JUEQ_ROOT driven through the real CLI."""
+
+    def start(self, config, prefix):
+        self.root = tempfile.mkdtemp(prefix=prefix)
+        write_json(os.path.join(self.root, "config.json"), config)
         self.env = dict(os.environ, JUEQ_ROOT=self.root, PYTHONPATH=REPO)
         self.q("worker", "start")
 
@@ -125,6 +126,12 @@ class EndToEnd(unittest.TestCase):
 
     def add(self, *args):
         return self.q("add", *args).split()[0]
+
+
+@unittest.skipUnless(LINUX, "needs Linux")
+class EndToEnd(_E2EBase):
+    def setUp(self):
+        self.start(CONFIG, "jueq-e2e-")
 
     def test_done_and_log(self):
         tid = self.add("--", "sh", "-c", "echo cpu=$JUEQ_ALLOC_CPU; echo 你好")
@@ -172,6 +179,72 @@ class EndToEnd(unittest.TestCase):
         wait_for(content)
         self.assertEqual(content().split(), ["failed", "4"])
         self.assertEqual(self.task(tid)["fail_reason"], "exit 4")
+
+
+SLOT_SERVER = ("import http.server,os,sys\n"
+               "class H(http.server.BaseHTTPRequestHandler):\n"
+               "    def do_GET(s):\n"
+               "        b=(os.environ['NAME']+' '+os.environ['SLOT']).encode()\n"
+               "        s.send_response(200); s.end_headers(); s.wfile.write(b)\n"
+               "    def log_message(s,*a): pass\n"
+               "http.server.HTTPServer(('127.0.0.1',int(sys.argv[1])),H).serve_forever()\n")
+
+
+@unittest.skipUnless(LINUX, "needs Linux")
+class WithConsumer(_E2EBase):
+    """One fake device: services run on the consumer's unit and are evicted for another service."""
+
+    def setUp(self):
+        self.srv = tempfile.NamedTemporaryFile("w", suffix=".py", delete=False)
+        self.srv.write(SLOT_SERVER)
+        self.srv.close()
+
+        def svc(name):
+            return {"argv": [sys.executable, self.srv.name, "{port}"], "env": {"NAME": name},
+                    "port": "auto", "ready": {"http": "/"}, "placement": "with_consumer"}
+        self.start(dict(CONFIG, resources={"slot": {"kind": "indexed", "units": ["7"], "env": "SLOT"}},
+                        queues={"dev": {"barrier": True, "defaults": {"resources": {"slot": 1}}}},
+                        services={"m1": svc("m1"), "m2": svc("m2")}, keep_warm_s=60), "jueq-wc-")
+        self.addCleanup(os.unlink, self.srv.name)
+
+    def client(self, svc):
+        return [sys.executable, "-c",
+                f"import os,urllib.request as u;print('task', os.environ['SLOT'], "
+                f"u.urlopen(os.environ['JUEQ_SVC_{svc.upper()}_URL']).read().decode())"]
+
+    def instances(self):
+        return read_json(os.path.join(self.root, "state", "instances.json"), {})
+
+    def test_same_unit_reuse_then_evict(self):
+        a = self.add("--needs", "m1", "--", *self.client("m1"))
+        b = self.add("--needs", "m1", "--", *self.client("m1"))
+        c = self.add("--needs", "m2", "--", *self.client("m2"))
+        r = subprocess.run([sys.executable, "-m", "jueq", "wait", a, b, c, "--timeout", "60"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("task 7 m1 7", self.q("log", a))        # service saw the task's unit
+        self.assertIn("task 7 m2 7", self.q("log", c))
+        sa, sb = (self.task(x)["runs"][-1]["services"][0]["run_id"] for x in (a, b))
+        self.assertEqual(sa, sb)                              # m1 reused by b
+        self.assertEqual(list(self.instances()), ["m2@slot:7"])   # m1 evicted for c
+        events = self.q("events", "-n", "200")
+        self.assertIn('"action": "evict"', events)
+
+    def test_wait_exit_codes_and_restart(self):
+        bad = self.add("--", "sh", "-c", "exit 2")
+        r = subprocess.run([sys.executable, "-m", "jueq", "wait", bad, "--timeout", "30"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("exit 2", r.stdout)
+        slow = self.add("--", "sleep", "30")
+        r = subprocess.run([sys.executable, "-m", "jueq", "wait", slow, "--timeout", "1"],
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        before = read_json(os.path.join(self.root, "worker.json"))["pid"]
+        self.q("worker", "restart")
+        after = read_json(os.path.join(self.root, "worker.json"))["pid"]
+        self.assertNotEqual(before, after)
+        self.assertEqual(self.task(slow)["state"], "running")     # unaffected by the restart
 
 
 if __name__ == "__main__":

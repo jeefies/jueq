@@ -40,9 +40,10 @@ a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` qu
 | `jueq ls [--all] [--json]`, `jueq show T`, `jueq log T [-f]` | inspect |
 | `jueq mv T POS`, `jueq prio T P`, `jueq hold T`, `jueq release T` | reorder / hold |
 | `jueq rm T`, `jueq kill T`, `jueq retry T` | remove / stop / resubmit |
+| `jueq wait T... [--timeout 2h]` | block until finished; exit 0 only if all are `done` (1 otherwise, 2 on timeout) |
 | `jueq pause [Q] [--now]`, `jueq resume [Q]` | pause queues (`--now` also stops running tasks and requeues them at the front) |
 | `jueq res`, `jueq svc`, `jueq events` | resources, service instances, decision log |
-| `jueq worker start\|stop\|status\|ensure\|run` | worker lifecycle (`stop` leaves running tasks alone) |
+| `jueq worker start\|stop\|restart\|status\|ensure\|run` | worker lifecycle (`stop`/`restart` leave running tasks alone; `ensure` is cron-friendly) |
 | `jueq config` | effective configuration and sensor status |
 
 Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
@@ -82,6 +83,7 @@ Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
 ```sh
 python -m unittest tests.test_sched      # pure scheduler tests, any OS
 python -m unittest tests.test_linux      # real processes, Linux only, CPU only
+python -m unittest tests.test_crash      # crash injection at every write / side effect (~2 min)
 ```
 
 ## License

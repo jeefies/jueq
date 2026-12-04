@@ -75,6 +75,12 @@ class Store:
                     out.append((path, {"verb": "_broken"}))
         return out
 
+    def consume_intent(self, path: str) -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
     def control_mtime(self) -> float:
         return os.stat(self.p("control")).st_mtime
 
