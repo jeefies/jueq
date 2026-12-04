@@ -1,4 +1,4 @@
-﻿name: test
+name: test
 on: [push, pull_request]
 jobs:
   test:
@@ -13,3 +13,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest -v tests.test_sched tests.test_misc tests.test_linux tests.test_crash
+      - name: installed package works from elsewhere
+        run: |
+          python -m pip install -q .
+          cd "$RUNNER_TEMP"
+          export JUEQ_ROOT="$RUNNER_TEMP/jq"
+          jueq worker start
+          jueq add --follow -- echo installed-ok | grep -q installed-ok
+          jueq worker stop

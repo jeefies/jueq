@@ -1,5 +1,4 @@
 """Tick cost with many tasks: python -m tests.bench [N_DONE] [N_PENDING]  (real files, no processes)."""
-import os
 import shutil
 import sys
 import tempfile

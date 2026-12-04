@@ -98,3 +98,36 @@ class StoreArchive(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Packaging(unittest.TestCase):
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_every_relative_import_resolves(self):
+        """Including imports inside functions, which only fail when that code path runs."""
+        import ast
+        import importlib
+        import pathlib
+        pkg_dir = pathlib.Path(self.ROOT, "jueq")
+        for f in pkg_dir.rglob("*.py"):
+            rel = f.relative_to(self.ROOT).with_suffix("").parts
+            pkg = ".".join(rel[:-1])
+            for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+                if not (isinstance(n, ast.ImportFrom) and n.level):
+                    continue
+                base = pkg.rsplit(".", n.level - 1)[0] if n.level > 1 else pkg
+                mod = base + ("." + n.module if n.module else "")
+                with self.subTest(file=str(f), module=mod):
+                    m = importlib.import_module(mod)
+                    for a in n.names:
+                        if not hasattr(m, a.name):
+                            importlib.import_module(mod + "." + a.name)
+
+    def test_text_files_have_no_bom(self):
+        """A BOM in pyproject.toml makes `pip install` fail."""
+        for dirpath, dirs, files in os.walk(self.ROOT):
+            dirs[:] = [d for d in dirs if not d.startswith(".") or d == ".github"]
+            for fn in files:
+                if fn.endswith((".py", ".toml", ".yml", ".json", ".md")):
+                    with open(os.path.join(dirpath, fn), "rb") as fh:
+                        self.assertNotEqual(fh.read(3), b"\xef\xbb\xbf", os.path.join(dirpath, fn))

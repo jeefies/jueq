@@ -400,7 +400,7 @@ GPU 空闲不再是门，而是资源的 `idle` 属性（§6.3）。
 | `runner.py` | 看护进程（独立脚本） |
 | `sensors.py` | 传感器框架、`free_since`；`plugins/nvidia.py` |
 | `worker.py` | 单实例锁、observe、act、主循环 |
-| `cli.py` | 命令行 |
+| `cli/` | 命令行：`submit`（add/retry/wait）、`views`（只读视图）、`admin`（意图、worker、config）、`common` |
 
 可替换边界：Backend、Sensor、时钟。测试中替换为假实现，`sched` / `alloc` / `services` 规划部分不 import 任何系统模块。
 

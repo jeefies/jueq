@@ -1,5 +1,4 @@
 """Integration tests with real processes. Linux only; never touches GPUs (cpu-only config)."""
-import json
 import os
 import shutil
 import signal
@@ -157,6 +156,20 @@ class EndToEnd(_E2EBase):
                            env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 1)
         self.assertIn("exit 5", r.stderr)
+
+    def test_worker_start_without_pythonpath(self):
+        """The CLI must make the package importable for the detached worker itself."""
+        self.q("worker", "stop")
+        env = {k: v for k, v in self.env.items() if k != "PYTHONPATH"}
+        code = f"import sys; sys.path.insert(0, {REPO!r}); from jueq.cli import main; main(sys.argv[1:])"
+        cwd = tempfile.mkdtemp(prefix="jueq-cwd-")
+        try:
+            subprocess.run([sys.executable, "-c", code, "worker", "start"], env=env, cwd=cwd,
+                           check=True, capture_output=True, timeout=30)
+            tid = self.add("--", "true")
+            self.assertTrue(wait_for(lambda: self.task(tid)["state"] == "done", timeout=30))
+        finally:
+            shutil.rmtree(cwd, ignore_errors=True)
 
     def test_ls_positions(self):
         self.q("pause")
