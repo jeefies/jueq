@@ -17,10 +17,18 @@ def decide(s) -> Plan:
     return _Decider(s).run()
 
 
+# never modified by decide(); sharing them avoids deep-copying every task's environment each tick
+_SHARED = frozenset(("env", "argv", "submitted"))
+
+
+def _copy_task(t: dict) -> dict:
+    return {k: (v if k in _SHARED else copy.deepcopy(v)) for k, v in t.items()}
+
+
 class _Decider:
     def __init__(self, s):
         self.s, self.cfg, self.nowiso = s, s.cfg, iso(s.now)
-        self.tasks = copy.deepcopy(s.tasks)
+        self.tasks = {k: _copy_task(t) for k, t in s.tasks.items()}
         self.p = Plan(tasks={}, instances=copy.deepcopy(s.instances),
                       queues_state=copy.deepcopy(s.queues_state))
         self.inst = self.p.instances

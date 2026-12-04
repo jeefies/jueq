@@ -27,17 +27,39 @@ class Store:
     def task_path(self, task_id: str) -> str:
         return self.p("tasks", task_id + ".json")
 
-    def load_tasks(self) -> tuple[dict, list[str]]:
-        """Return ({id: task}, [broken file names])."""
-        tasks, broken = {}, []
+    def load_tasks(self, shared: bool = False) -> tuple[dict, list[str]]:
+        """Return ({id: task}, [broken file names]).
+
+        shared=True (the worker): unchanged files (same mtime_ns and size) come from a parse cache
+        and the returned dicts ARE the cached objects - callers must treat them as read-only.
+        """
+        tasks, broken, seen = {}, [], set()
+        cache = self.__dict__.setdefault("_cache", {})
         for fn in sorted(os.listdir(self.p("tasks"))):
             if not fn.endswith(".json") or fn.startswith("."):
                 continue
+            path = self.p("tasks", fn)
             try:
-                t = read_json(self.p("tasks", fn))
+                if shared:
+                    st = os.stat(path)
+                    key = (st.st_ino, st.st_mtime_ns, st.st_size)   # saves are os.replace: new inode
+                    hit = cache.get(fn)
+                    if hit and hit[0] == key:
+                        t = hit[1]
+                    else:
+                        t = read_json(path)
+                        cache[fn] = (key, t)
+                    seen.add(fn)
+                else:
+                    t = read_json(path)
                 tasks[t["id"]] = t
+            except FileNotFoundError:
+                continue
             except (ValueError, KeyError, TypeError):
                 broken.append(fn)
+        if shared:
+            for fn in set(cache) - seen:
+                del cache[fn]
         return tasks, broken
 
     def save_task(self, task: dict) -> None:

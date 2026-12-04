@@ -39,7 +39,7 @@ class Worker:
     def observe(self) -> Snapshot:
         now = self.clock()
         st = self.store
-        tasks, broken = st.load_tasks()
+        tasks, broken = st.load_tasks(shared=True)    # read-only: decide() works on copies
         for b in set(broken) - self.broken_seen:
             st.event("broken_task_file", file=b)
         self.broken_seen = set(broken)
