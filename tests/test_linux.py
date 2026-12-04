@@ -146,6 +146,27 @@ class EndToEnd(_E2EBase):
         self.assertIn("cpu=1", out)
         self.assertIn("你好", out)
 
+    def test_add_follow_and_wait(self):
+        r = subprocess.run([sys.executable, "-m", "jueq", "add", "--follow", "--", "sh", "-c",
+                            "echo line1; sleep 1; echo line2"], env=self.env, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.split(), ["line1", "line2"])    # only the task's output on stdout
+        self.assertIn(": done", r.stderr)
+        r = subprocess.run([sys.executable, "-m", "jueq", "add", "--wait", "--", "sh", "-c", "exit 5"],
+                           env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("exit 5", r.stderr)
+
+    def test_ls_positions(self):
+        self.q("pause")
+        ids = [self.add("--", "true") for _ in range(3)]
+        self.q("mv", ids[2], "1")
+        out = self.q("ls")
+        pos = {line.split()[0]: line.split()[4] for line in out.splitlines() if line.startswith(tuple(ids))}
+        self.assertEqual([pos[i] for i in ids], ["#2", "#3", "#1"])
+        self.q("resume")
+
     def test_kill(self):
         tid = self.add("--", "sleep", "60")
         wait_for(lambda: self.task(tid)["state"] == "running")

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import socket
@@ -152,9 +154,12 @@ def cmd_add(a):
     store.put_intent("wake")
     ahead = sum(1 for x in tasks.values() if x["queue"] == qname and x["state"] in ("pending",) + ACTIVE
                 and sort_key(x, cfg["queues"]) < sort_key(t, cfg["queues"]))
-    print(f"{t['id']}  queue={qname}  ahead={ahead}")
+    out = sys.stderr if (a.wait or a.follow) else sys.stdout
+    print(f"{t['id']}  queue={qname}  ahead={ahead}", file=out)
     if not worker_running(store):
-        print("note: worker is not running (`jueq worker start`)")
+        print("note: worker is not running (`jueq worker start`)", file=out)
+    if a.wait or a.follow:
+        sys.exit(_wait(store, [t["id"]], interval=1.0, follow=a.follow, to_stderr=True))
 
 
 def cmd_retry(a):
@@ -177,20 +182,49 @@ def cmd_wait(a):
     """Block until all given tasks are terminal. Exit 0 if all done, 1 if any is not, 2 on timeout."""
     _, store = _ctx()
     ids = [_task(store, r)["id"] for r in a.tasks]
-    end = time.time() + parse_duration(a.timeout) if a.timeout else None
+    sys.exit(_wait(store, ids, a.timeout, a.interval))
+
+
+def _wait(store, ids, timeout=None, interval=1.0, follow=False, to_stderr=False) -> int:
+    to_stderr = to_stderr or follow
+    end = time.time() + parse_duration(timeout) if timeout else None
+    streams = {}                      # run_id -> file offset (follow mode)
+    last_reason = None
     while True:
         tasks = store.load_tasks()[0]
         states = {i: tasks[i]["state"] for i in ids}
+        if follow:
+            t = tasks[ids[0]]
+            if t["state"] in ("pending", "preparing") and t["wait_reason"] != last_reason:
+                last_reason = t["wait_reason"]
+                print(f"[jueq] {t['id']} {t['state']}: {last_reason or ''}", file=sys.stderr, flush=True)
+            for run in t["runs"]:
+                streams[run["run_id"]] = _stream(run["log"], streams.get(run["run_id"], 0))
         if all(s in TERMINAL for s in states.values()):
             break
         if end and time.time() > end:
             for i, s in states.items():
-                print(f"{i}: {s}")
-            sys.exit(2)
-        time.sleep(a.interval)
+                print(f"{i}: {s}", file=sys.stderr if to_stderr else sys.stdout)
+            return 2
+        time.sleep(interval)
+    out = sys.stderr if to_stderr else sys.stdout
     for i, s in states.items():
-        print(f"{i}: {s}" + ("" if s == "done" else f" ({tasks[i].get('fail_reason') or ''})"))
-    sys.exit(0 if all(s == "done" for s in states.values()) else 1)
+        print(("[jueq] " if to_stderr else "") + f"{i}: {s}"
+              + ("" if s == "done" else f" ({tasks[i].get('fail_reason') or ''})"), file=out)
+    return 0 if all(s == "done" for s in states.values()) else 1
+
+
+def _stream(path, offset) -> int:
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+    except FileNotFoundError:
+        return offset
+    if chunk:
+        sys.stdout.write(chunk.decode("utf-8", "replace"))
+        sys.stdout.flush()
+    return offset + len(chunk)
 
 
 # ---------------------------------------------------------------------- views
@@ -239,14 +273,36 @@ def cmd_ls(a):
         return
     qs = store.load_queues_state()
     paused = [q for q, s in qs.items() if s.get("paused")]
-    print(f"worker: {'running' if worker_running(store) else 'NOT running'}"
-          + (f"   paused: {', '.join(paused)}" if paused else ""))
-    print(f"{'ID':<28} {'QUEUE':<8} {'STATE':<10} {'ELAPSED':>9}  INFO")
+    pos, seen = {}, {}
+    for t in rows:                        # rows are already in scheduling order
+        if t["state"] in ("pending", "held", "blocked"):
+            seen[t["queue"]] = seen.get(t["queue"], 0) + 1
+            pos[t["id"]] = seen[t["queue"]]
+    lines = [f"worker: {'running' if worker_running(store) else 'NOT running'}"
+             + (f"   paused: {', '.join(paused)}" if paused else ""),
+             f"{'ID':<28} {'QUEUE':<8} {'STATE':<10} {'ELAPSED':>9}  INFO"]
     for t in rows:
-        info = _info(t) + (f"  (queued: {','.join(pending[t['id']])})" if t["id"] in pending else "")
-        print(f"{t['id'][:28]:<28} {t['queue'][:8]:<8} {t['state']:<10} {fmt_duration(_elapsed(t)):>9}  {info}")
-    for b in broken:
-        print(f"{b:<28} {'?':<8} {'BROKEN':<10}")
+        info = (f"#{pos[t['id']]} " if t["id"] in pos else "") + _info(t)
+        info += f"  (queued: {','.join(pending[t['id']])})" if t["id"] in pending else ""
+        lines.append(f"{t['id'][:28]:<28} {t['queue'][:8]:<8} {t['state']:<10} "
+                     f"{fmt_duration(_elapsed(t)):>9}  {info}")
+    lines += [f"{b:<28} {'?':<8} {'BROKEN':<10}" for b in broken]
+    print("\n".join(lines))
+
+
+def cmd_ls_entry(a):
+    if not a.watch:
+        return cmd_ls(a)
+    try:
+        while True:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                cmd_ls(a)
+            sys.stdout.write("\033[H\033[2J" + time.strftime("%H:%M:%S  (Ctrl-C to quit)\n") + buf.getvalue())
+            sys.stdout.flush()
+            time.sleep(a.interval)
+    except KeyboardInterrupt:
+        pass
 
 
 def cmd_prune(a):
@@ -463,6 +519,8 @@ def build_parser():
     s.add_argument("--name")
     s.add_argument("--note")
     s.add_argument("--hold", action="store_true")
+    s.add_argument("--wait", action="store_true", help="block until finished; exit 0 only if done")
+    s.add_argument("--follow", "-f", action="store_true", help="like --wait, streaming the log")
     s.add_argument("argv", nargs=argparse.REMAINDER)
     s.set_defaults(fn=cmd_add)
 
@@ -470,7 +528,9 @@ def build_parser():
     s.add_argument("--all", action="store_true")
     s.add_argument("-q", "--queue")
     s.add_argument("--json", action="store_true")
-    s.set_defaults(fn=cmd_ls)
+    s.add_argument("-w", "--watch", action="store_true", help="refresh every --interval seconds")
+    s.add_argument("--interval", type=float, default=2.0)
+    s.set_defaults(fn=cmd_ls_entry)
 
     s = sub.add_parser("show")
     s.add_argument("task")

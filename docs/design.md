@@ -490,6 +490,8 @@ jueq ls [--all] [-q QUEUE] [--json]       jueq show T        jueq log T [-f] [-n
 jueq mv T POS   jueq prio T P   jueq hold T   jueq release T   jueq rm T   jueq kill T
 jueq retry T    jueq pause [Q] [--now]   jueq resume [Q]
 jueq wait T... [--timeout D]           全部结束才返回；全部 done 退出码 0，否则 1，超时 2
+jueq add --wait | --follow …           提交后等待结束（--follow 同时输出日志）；stdout 只有任务输出，jueq 自身信息走 stderr
+jueq ls -w                             定时刷新；等待中的任务显示队列内位置 #n
 jueq prune [--older-than 30d]          归档已结束、且无未结束任务依赖的任务记录
 jueq svc stop [KEY]                    立即停止空闲实例（有使用者的不动）；worker 停止后实例照常存活，需要时先执行此命令
 jueq res        jueq svc        jueq events [-n N]

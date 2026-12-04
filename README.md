@@ -30,9 +30,10 @@ pip install -e .            # or: python -m jueq ...
 jueq worker start
 jueq add -- python train.py --lr 3e-4
 jueq add -q gpu --retries 1 --timeout 6h -- python eval.py      # gpu queue exists if nvidia-smi works
-jueq ls
+jueq ls                      # or `jueq ls -w` to watch; pending tasks show their position (#1, #2, ...)
 jueq log 0002 -f
 jueq kill 0002
+jueq add -q gpu --follow -- python quick_check.py   # queue it, stream its output, exit with its result
 ```
 
 Zero configuration gives a `default` queue limited by CPU count and, when `nvidia-smi` is available,
@@ -42,8 +43,8 @@ a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` qu
 
 | | |
 |---|---|
-| `jueq add [-q Q] [--res gpu=2] [--needs svc] [--gate G] [--after ID] [--priority P] [--timeout 6h] [--retries K] [--on-end SHELL] -- CMD...` | submit |
-| `jueq ls [--all] [--json]`, `jueq show T`, `jueq log T [-f]` | inspect |
+| `jueq add [-q Q] [--res gpu=2] [--needs svc] [--gate G] [--after ID] [--priority P] [--timeout 6h] [--retries K] [--on-end SHELL] [--wait\|--follow] -- CMD...` | submit (`--wait`/`--follow` block until finished; task output on stdout, jueq messages on stderr) |
+| `jueq ls [--all] [--json] [-w]`, `jueq show T`, `jueq log T [-f]` | inspect |
 | `jueq mv T POS`, `jueq prio T P`, `jueq hold T`, `jueq release T` | reorder / hold |
 | `jueq rm T`, `jueq kill T`, `jueq retry T` | remove / stop / resubmit |
 | `jueq wait T... [--timeout 2h]` | block until finished; exit 0 only if all are `done` (1 otherwise, 2 on timeout) |
