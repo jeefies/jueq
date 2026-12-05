@@ -9,12 +9,12 @@ import time
 from .. import gates as gates_mod
 from ..config import load_plugins
 from ..model import ACTIVE, TERMINAL, new_task, sort_key
-
-# `blocked` cannot progress by itself (a dependency failed), so `wait` must not hang on it
-SETTLED = TERMINAL + ("blocked",)
 from ..services import Catalog
 from ..util import iso, parse_duration, safe_name
 from .common import _csv, _ctx, _git, _task, default_name, worker_running
+
+# `blocked` cannot progress by itself (a dependency failed), so `wait` must not hang on it
+SETTLED = TERMINAL + ("blocked",)
 
 
 def cmd_add(a):

@@ -21,6 +21,7 @@ Ready-made configs: [examples/](examples/) — one shared GPU with a model serve
 a multi-GPU sweep with starvation protection, and a CPU/license setup; plus a sample service-catalog
 plugin.
 
+Usage guide: [USAGE.md](USAGE.md) (Chinese) — every command, option, config key and plugin interface.
 Design: [docs/design.md](docs/design.md) (Chinese).
 
 ## Quick start
