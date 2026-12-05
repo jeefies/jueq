@@ -20,7 +20,9 @@ class InstancesMixin:
                     self.drop(key, "no users")
                 elif all(k not in self.inst for k in i["wait_for"]):
                     i["launches"] += 1
-                    i["run_id"] = f"svc.{safe_name(key)}.{i['launches']}"
+                    # unique across instances of the same key: a re-planned key must never reuse
+                    # an old run dir (launch is idempotent and would just see the old exit.json)
+                    i["run_id"] = f"svc.{safe_name(key)}.{int(i['created'] * 1000)}.{i['launches']}"
                     i.update(state="starting", started=self.s.now, wait_for=[])
                     self.launch_instance(i)
             elif st == "starting":

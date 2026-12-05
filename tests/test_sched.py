@@ -314,6 +314,25 @@ class Services(unittest.TestCase):
         self.assertEqual(s.state(t), "failed")
         self.assertTrue(s.t(t)["fail_reason"].startswith("service_error"))
 
+    def test_service_that_crashed_can_be_started_again(self):
+        """Regression (found on a real GPU): a re-planned key reused the old run_id, whose exit.json
+        made the new instance look dead immediately, so the service could never start again."""
+        s = self.setup()
+        t1 = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        s.tick()
+        first = next(i["run_id"] for i in s.instances.values())
+        s.finish(first, code=1)
+        s.tick()
+        self.assertEqual(s.state(t1), "failed")
+        self.assertEqual(s.instances, {})
+        t2 = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.bring_up(s)
+        second = next(i["run_id"] for i in s.instances.values())
+        self.assertNotEqual(first, second)
+        self.assertEqual(s.state(t2), "running")
+
     def test_kill_while_preparing_drops_planned_instance(self):
         s2 = self.setup()
         t = s2.add(resources={"gpu": 1}, queue="gpu", needs=["a"])

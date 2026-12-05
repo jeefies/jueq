@@ -204,6 +204,15 @@ class EndToEnd(_E2EBase):
         finally:
             shutil.rmtree(cwd, ignore_errors=True)
 
+    def test_wait_returns_on_blocked(self):
+        bad = self.add("--", "false")
+        dep = self.add("--after", bad, "--", "true")
+        r = subprocess.run([sys.executable, "-m", "jueq", "wait", dep, "--timeout", "60"], env=self.env,
+                           capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)      # not 2 (timeout): it must not hang
+        self.assertIn("blocked", r.stdout)
+        self.assertIn(bad, r.stdout)                                # says which dependency failed
+
     def test_teardown_fallback_kills_only_this_root(self):
         tid = self.add("--", "sleep", "300")
         wait_for(lambda: self.task(tid)["state"] == "running", timeout=30)

@@ -211,7 +211,7 @@ runs/<run_id>/
   stop.json   兜底停止时 worker 写：首次发信号时刻
 ```
 
-`run_id`：任务为 `<task_id>.<n>`，`n` 是该任务的启动计数（每次启动 +1，与重试次数无关）；实例为 `svc.<key>.<n>`；hook 为 `hook.<task_id>.<n>`。
+`run_id`：任务为 `<task_id>.<n>`，`n` 是该任务的启动计数（每次启动 +1，与重试次数无关）；实例为 `svc.<key>.<created_ms>.<n>`（`created_ms` 是实例记录的创建时间，在启动前已落盘：同一实例崩溃后重发得到同一 id；同一 key 被重新规划时得到新 id，不会撞上旧 run 目录里的 exit.json）；hook 为 `hook.<task_id>.<n>.<i>`。所有 run_id 永不复用——launch 是幂等的，复用会把旧结果当成新进程的结果。
 
 **runner 顺序**：读 spec → 拿锁 → 以新会话 Popen（继承锁 fd，注入 `JUEQ_RUN_ID`）→ 写 proc.json → 等待（超时：TERM→宽限→KILL，reason=timeout；收到 SIGTERM：同流程，reason=stopped）→ 写 exit.json → 退出。
 
@@ -493,7 +493,7 @@ jueq add [-q QUEUE] [--res NAME=N ...] [--needs REF,...] [--gate G ...] [--after
 jueq ls [--all] [-q QUEUE] [--json]       jueq show T        jueq log T [-f] [-n N]
 jueq mv T POS   jueq prio T P   jueq hold T   jueq release T   jueq rm T   jueq kill T
 jueq retry T    jueq pause [Q] [--now]   jueq resume [Q]
-jueq wait T... [--timeout D]           全部结束才返回；全部 done 退出码 0，否则 1，超时 2
+jueq wait T... [--timeout D]           全部结束（或 blocked：依赖失败、不会自行推进）才返回；全部 done 退出码 0，否则 1，超时 2
 jueq add --wait | --follow …           提交后等待结束（--follow 同时输出日志）；stdout 只有任务输出，jueq 自身信息走 stderr
 jueq ls -w                             定时刷新；等待中的任务显示队列内位置 #n
 jueq prune [--older-than 30d]          归档已结束、且无未结束任务依赖的任务记录

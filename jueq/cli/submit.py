@@ -9,6 +9,9 @@ import time
 from .. import gates as gates_mod
 from ..config import load_plugins
 from ..model import ACTIVE, TERMINAL, new_task, sort_key
+
+# `blocked` cannot progress by itself (a dependency failed), so `wait` must not hang on it
+SETTLED = TERMINAL + ("blocked",)
 from ..services import Catalog
 from ..util import iso, parse_duration, safe_name
 from .common import _csv, _ctx, _git, _task, default_name, worker_running
@@ -131,7 +134,7 @@ def _wait(store, ids, timeout=None, interval=1.0, follow=False, to_stderr=False)
                 print(f"[jueq] {t['id']} {t['state']}: {last_reason or ''}", file=sys.stderr, flush=True)
             for run in t["runs"]:
                 streams[run["run_id"]] = _stream(run["log"], streams.get(run["run_id"], 0))
-        if all(s in TERMINAL for s in states.values()):
+        if all(s in SETTLED for s in states.values()):
             break
         if end and time.time() > end:
             for i, s in states.items():
@@ -141,7 +144,8 @@ def _wait(store, ids, timeout=None, interval=1.0, follow=False, to_stderr=False)
     out = sys.stderr if to_stderr else sys.stdout
     for i, s in states.items():
         print(("[jueq] " if to_stderr else "") + f"{i}: {s}"
-              + ("" if s == "done" else f" ({tasks[i].get('fail_reason') or ''})"), file=out)
+              + ("" if s == "done" else f" ({tasks[i].get('fail_reason') or tasks[i].get('wait_reason') or ''})"),
+              file=out)
     return 0 if all(s == "done" for s in states.values()) else 1
 
 
