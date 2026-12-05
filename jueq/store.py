@@ -144,19 +144,56 @@ class Store:
     def save_queues_state(self, qs: dict) -> None:
         write_json(self.p("state", "queues.json"), qs)
 
+    EVENTS_MAX_BYTES = 8 << 20          # then events.jsonl -> events.1.jsonl (one old generation kept)
+
     def event(self, kind: str, **payload) -> None:
-        append_jsonl(self.p("events.jsonl"), {"t": iso(), "kind": kind, **payload})
+        path = self.p("events.jsonl")
+        append_jsonl(path, {"t": iso(), "kind": kind, **payload})
+        try:
+            if os.path.getsize(path) <= self.EVENTS_MAX_BYTES:
+                return
+            with FileLock(self.p("events.lock")):          # several writers may cross the limit at once
+                if os.path.getsize(path) > self.EVENTS_MAX_BYTES:
+                    os.replace(path, self.p("events.1.jsonl"))
+        except FileNotFoundError:
+            pass
 
     def read_events(self, n: int = 50) -> list[dict]:
-        try:
-            with open(self.p("events.jsonl"), encoding="utf-8") as f:
-                lines = f.readlines()[-n:]
-        except FileNotFoundError:
-            return []
-        return [json.loads(x) for x in lines if x.strip()]
+        """Last n events, reading only the tail of the log (and of the previous generation if needed)."""
+        lines = _tail_lines(self.p("events.jsonl"), n)
+        if len(lines) < n:
+            lines = _tail_lines(self.p("events.1.jsonl"), n - len(lines)) + lines
+        out = []
+        for x in lines:
+            try:
+                out.append(json.loads(x))
+            except ValueError:                             # a line being written right now
+                pass
+        return out
+
 
     def log_path(self, run_id: str) -> str:
         return self.p("logs", run_id + ".log")
 
     def run_dir(self, run_id: str) -> str:
         return self.p("runs", run_id)
+
+
+def _tail_lines(path: str, n: int, block: int = 64 << 10) -> list[str]:
+    if n <= 0:
+        return []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos, data = f.tell(), b""
+            while pos > 0 and data.count(b"\n") <= n:
+                step = min(block, pos)
+                pos -= step
+                f.seek(pos)
+                data = f.read(step) + data
+    except FileNotFoundError:
+        return []
+    lines = [x.rstrip("\r") for x in data.decode("utf-8", "replace").split("\n") if x.strip()]
+    if pos > 0:
+        lines = lines[1:]                                  # first one may be cut in the middle
+    return lines[-n:]

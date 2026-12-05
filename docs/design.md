@@ -418,7 +418,7 @@ QROOT/                      默认 ~/.jueq，可用 JUEQ_ROOT 覆盖；新建时
   control/<ns>_<rand>.json
   runs/<run_id>/
   logs/<run_id>.log  logs/<run_id>.usage.log
-  events.jsonl
+  events.jsonl                 # 超过 8 MB 轮转为 events.1.jsonl（保留一代）
 ```
 
 任务文件（节选）：

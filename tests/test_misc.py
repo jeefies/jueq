@@ -131,3 +131,41 @@ class Packaging(unittest.TestCase):
                 if fn.endswith((".py", ".toml", ".yml", ".json", ".md")):
                     with open(os.path.join(dirpath, fn), "rb") as fh:
                         self.assertNotEqual(fh.read(3), b"\xef\xbb\xbf", os.path.join(dirpath, fn))
+
+
+class EventLog(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="jueq-ev-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.st = Store(self.root)
+        self.st.EVENTS_MAX_BYTES = 4000
+
+    def test_rotation_and_tail_across_generations(self):
+        for i in range(300):
+            self.st.event("x", i=i, pad="p" * 30)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "events.1.jsonl")))
+        self.assertLessEqual(os.path.getsize(os.path.join(self.root, "events.jsonl")), 4000 + 200)
+        with open(os.path.join(self.root, "events.jsonl")) as f:
+            current = sum(1 for _ in f)
+        n = current + 10                                   # must reach into events.1.jsonl
+        last = [e["i"] for e in self.st.read_events(n)]
+        self.assertEqual(last, list(range(300 - n, 300)))  # in order, nothing skipped at the seam
+
+    def test_tail_skips_partial_and_small_blocks(self):
+        from jueq.store import _tail_lines
+        p = os.path.join(self.root, "f")
+        with open(p, "w") as f:
+            f.write("".join(f"line{i}\n" for i in range(1000)) + '{"partial')
+        self.assertEqual(_tail_lines(p, 3, block=7), ["line998", "line999", '{"partial'])
+        self.assertEqual(len(_tail_lines(p, 5000, block=50)), 1001)
+        self.assertEqual(self.st.read_events(5), [])       # missing file
+
+    def test_store_attributes_used_by_the_code_exist(self):
+        """Catches methods lost or misplaced in Store on any OS (most callers run only on Linux)."""
+        import pathlib
+        import re
+        used = set()
+        for f in pathlib.Path(Packaging.ROOT, "jueq").rglob("*.py"):
+            used |= set(re.findall(r"\b(?:store|st|self\.store)\.([a-zA-Z_]\w*)", f.read_text(encoding="utf-8")))
+        missing = sorted(a for a in used if not hasattr(Store, a) and not a.startswith("st_") and a != "root")
+        self.assertEqual(missing, [])

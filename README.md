@@ -49,7 +49,7 @@ a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` qu
 | `jueq rm T`, `jueq kill T`, `jueq retry T` | remove / stop / resubmit |
 | `jueq wait T... [--timeout 2h]` | block until finished; exit 0 only if all are `done` (1 otherwise, 2 on timeout) |
 | `jueq pause [Q] [--now]`, `jueq resume [Q]` | pause queues (`--now` also stops running tasks and requeues them at the front) |
-| `jueq res`, `jueq svc`, `jueq events` | resources, service instances, decision log |
+| `jueq res`, `jueq svc`, `jueq events [-n N]` | resources, service instances, decision log (`events.jsonl`, rotated at 8 MB to `events.1.jsonl`) |
 | `jueq svc stop [KEY]` | stop idle service instances now (instances in use are left alone) |
 | `jueq prune [--older-than 30d] [--dry-run]` | move old finished task records to `archive/` (logs kept; `show` still finds them) |
 | `jueq worker start\|stop\|restart\|status\|ensure\|run` | worker lifecycle (`stop`/`restart` leave running tasks alone; `ensure` is cron-friendly) |

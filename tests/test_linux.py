@@ -108,13 +108,46 @@ class _E2EBase(unittest.TestCase):
         self.q("worker", "start")
 
     def tearDown(self):
-        subprocess.run([sys.executable, "-m", "jueq", "pause", "--now"], env=self.env, capture_output=True)
-        wait_for(lambda: not any(t["state"] in ("running", "preparing")
-                                 for t in map(self.task, self.task_ids())), timeout=20)
-        self.q("svc", "stop", check=False)
-        wait_for(lambda: not read_json(os.path.join(self.root, "state", "instances.json"), {}), timeout=20)
-        self.q("worker", "stop", check=False)
-        shutil.rmtree(self.root, ignore_errors=True)
+        """Orderly shutdown through jueq; whatever happens, kill leftovers and remove the root."""
+        try:
+            if read_json(os.path.join(self.root, "worker.json"), {}) and self.worker_alive():
+                subprocess.run([sys.executable, "-m", "jueq", "pause", "--now"], env=self.env,
+                               capture_output=True)
+                wait_for(lambda: not any(t["state"] in ("running", "preparing")
+                                         for t in map(self.task, self.task_ids())), timeout=20)
+                self.q("svc", "stop", check=False)
+                wait_for(lambda: not read_json(os.path.join(self.root, "state", "instances.json"), {}),
+                         timeout=20)
+                self.q("worker", "stop", check=False)
+        finally:
+            self.kill_leftovers()
+            shutil.rmtree(self.root, ignore_errors=True)
+
+    def worker_alive(self):
+        return subprocess.run([sys.executable, "-m", "jueq", "worker", "status"], env=self.env,
+                              capture_output=True).returncode == 0
+
+    def kill_leftovers(self):
+        """Last resort when jueq itself is broken: stop processes recorded under THIS test root only."""
+        targets = []
+        w = read_json(os.path.join(self.root, "worker.json"), {}) or {}
+        if w.get("pid"):
+            targets.append((w["pid"], False))
+        runs = os.path.join(self.root, "runs")
+        for rid in os.listdir(runs) if os.path.isdir(runs) else []:
+            p = read_json(os.path.join(runs, rid, "proc.json"), {}) or {}
+            if p.get("child_pgid"):
+                targets.append((p["child_pgid"], True))
+            if p.get("runner_pid"):
+                targets.append((p["runner_pid"], False))
+        for pid, group in targets:
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as f:
+                    if f"JUEQ_ROOT={self.root}\0".encode() not in f.read():
+                        continue                       # gone, or pid reused by something else
+                os.killpg(pid, signal.SIGKILL) if group else os.kill(pid, signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                pass
 
     def q(self, *args, check=True):
         r = subprocess.run([sys.executable, "-m", "jueq", *args], env=self.env, capture_output=True,
@@ -170,6 +203,16 @@ class EndToEnd(_E2EBase):
             self.assertTrue(wait_for(lambda: self.task(tid)["state"] == "done", timeout=30))
         finally:
             shutil.rmtree(cwd, ignore_errors=True)
+
+    def test_teardown_fallback_kills_only_this_root(self):
+        tid = self.add("--", "sleep", "300")
+        wait_for(lambda: self.task(tid)["state"] == "running", timeout=30)
+        proc = read_json(os.path.join(self.root, "runs", self.task(tid)["run_id"], "proc.json"))
+        worker = read_json(os.path.join(self.root, "worker.json"))["pid"]
+        self.kill_leftovers()
+        for pid in (proc["runner_pid"], proc["child_pid"], worker):
+            wait_for(lambda: not os.path.exists(f"/proc/{pid}") or
+                     open(f"/proc/{pid}/stat").read().split(")")[1].split()[0] == "Z", timeout=10)
 
     def test_ls_positions(self):
         self.q("pause")
