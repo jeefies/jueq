@@ -176,7 +176,28 @@ jueq 额外注入的变量：
 - `cpu`：计数资源，容量 = CPU 核数；`default` 队列每个任务占 1。
 - 如果 `nvidia-smi` 可用：`gpu` 编号资源（自动发现 GPU，要求别人空闲 10 分钟）和 `gpu` 队列（每任务一张卡，严格按顺序）。并且 **GPU 优先**：GPU 任务先于其他任务分配，每张卡给它的下一个任务留 1 核 CPU，见 §8.1。
 
-只写了 `resources` 或只写了 `queues` 时，另一半仍按零配置推断。修改配置后执行 `jueq worker restart` 生效（运行中的任务不受影响）。
+**配置文件只写要改的部分**：它叠加在零配置推断的结果上（JSON Merge Patch）。对象逐层合并，写 `null` 表示删除，其他值（包括数组）整体替换：
+
+```jsonc
+{"sensors": {"nvidia": {"idle_for": "0s"}}}          // 改礼让时间的最简写法（只影响推断出的 gpu）
+{"resources": {"gpu": {"idle": {"for": "0s"}}}}      // 同上，直接改资源
+{"resources": {"gpu": {"idle": null}}}               // 不礼让
+{"resources": {"cpu": {"capacity": 8}}}              // 只让 jueq 用 8 核，其余照常推断
+{"queues": {"gpu": null}}                            // 不要推断出的 gpu 队列
+{"autoconf": false, "resources": {...}, "queues": {...}}  // 完全不推断，全部自己写
+```
+
+`autoconf` 也可以是传感器名列表（如 `["nvidia"]`），只推断核心部分（`cpu`、`default`）和列出的传感器。`jueq config` 显示合并结果，`origin` 字段标明每个资源/队列来自哪里（`zero-config`、`autoconf:nvidia`、`config.json`）。配置有误时命令直接报出条目、来源和改法，例如：
+
+```
+jueq: invalid config (~/.jueq/config.json):
+queues.default (zero-config): requests unknown resource 'cpu'
+  -> this queue is inferred: keep resources.cpu, or set queues.default to null
+```
+
+在没有 GPU 的机器上只写 `{"resources": {"gpu": {"idle": ...}}}` 会报 `missing 'kind'`：这里没有可以叠加的推断结果，要写完整定义。
+
+修改配置后执行 `jueq worker restart` 生效（运行中的任务不受影响）。
 
 完整示例见 [examples/](examples/)：单卡共享 + 模型服务、四卡扫参 + 防饿死、纯 CPU + 许可证。
 
@@ -184,6 +205,7 @@ jueq 额外注入的变量：
 
 | 键 | 默认 | 说明 |
 |---|---|---|
+| `autoconf` | `true` | 是否叠加零配置推断：`true` / `false` / 传感器名列表，见 §7 |
 | `resources` | 零配置 | 资源定义，§7.2 |
 | `queues` | 零配置 | 队列定义，§7.3 |
 | `default_queue` | `"default"` | `add` 不带 `-q` 时进入的队列 |
@@ -273,7 +295,7 @@ GPU 资源配置了 `idle` 后，某张卡只有在**连续 `for` 时间内没�
 | `idle_for` | `"10m"` | 零配置时生成的 `idle.for` |
 | `cpu_per_gpu` | 1 | 零配置时生成的 `carve.cpu`（每张卡留几核），0 表示不留 |
 
-不想礼让：去掉资源的 `idle` 字段。某些常驻进程（比如你自己的监控）不想算作“别人”：把 PID 写进 `allow_pids`。
+只改礼让时间：`{"sensors": {"nvidia": {"idle_for": "2m"}}}`。不想礼让：`{"resources": {"gpu": {"idle": null}}}`。某些常驻进程（比如你自己的监控）不想算作“别人”：把 PID 写进 `allow_pids`。
 
 > 注意：空闲计时只保存在 worker 内存中，**重启 worker 后重新计时**（偏保守，保证不打扰别人）。
 
@@ -291,7 +313,7 @@ GPU 资源配置了 `idle` 后，某张卡只有在**连续 `for` 时间内没�
 
 和 §7.2 一样，这些都是记账：jueq 不绑核。纯 CPU 任务记 1 核却开满所有线程，留出的核就没有实际效果，所以程序最好按 `JUEQ_ALLOC_CPU` 设置线程数。
 
-不想要：`"sensors": {"nvidia": {"cpu_per_gpu": 0}}` 取消留核；自己写 `resources` 时去掉 `first` / `carve`。
+不想要：`{"sensors": {"nvidia": {"cpu_per_gpu": 0}}}` 取消留核，`{"resources": {"gpu": {"first": false}}}` 取消优先。
 
 ## 9. 服务
 

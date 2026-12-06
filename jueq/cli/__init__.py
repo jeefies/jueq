@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 
+from ..config import ConfigError, root_dir
 from .admin import cmd_config, cmd_intent, cmd_worker
 from .common import default_name
 
@@ -111,4 +114,7 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     if getattr(a, "argv", None) and a.argv[0] == "--":
         a.argv = a.argv[1:]
-    a.fn(a)
+    try:
+        a.fn(a)
+    except ConfigError as e:
+        sys.exit(f"jueq: invalid config ({os.path.join(root_dir(), 'config.json')}):\n{e}")

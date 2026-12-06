@@ -512,7 +512,7 @@ jueq config
 
 ```json
 {
-  "resources": {}, "queues": {}, "default_queue": "default", "services": {},
+  "resources": {}, "queues": {}, "autoconf": true, "default_queue": "default", "services": {},
   "sensors": {"nvidia": {"foreign_mem_gb": 1.0, "idle_util_pct": 5}},
   "plugins": [], "allow_pids": [],
   "tick_s": 30, "fast_tick_s": 2, "grace_s": 60, "sample_s": 60, "release_grace_s": 60,
@@ -522,6 +522,10 @@ jueq config
 ```
 
 零配置：一个 `default` 队列 + `cpu` 资源（容量 = CPU 核数）；各传感器的 `autoconf()` 可追加片段（nvidia 可用时追加 `gpu` 资源，`idle.for=10m`、`first=true`、`carve={cpu: 1}`，以及 `gpu` 队列，`barrier=true`）。
+
+**分层合并**：核心默认值 → 推断层（零配置 `cpu`/`default`，再按名字顺序叠各传感器的 `autoconf()`）→ `config.json` → 调用方 override，每层都按 RFC 7386 JSON Merge Patch 叠到前一层上：对象逐层合并，`null` 删除，其他值整体替换（数组也是）。决定推断的键（`autoconf`、`plugins`、`sensors`）先从后两层读出。`autoconf`：`true` 全部推断；`false` 不推断；传感器名列表则只推断核心部分和列出的传感器。顶层键为 `null` 时恢复默认值。
+
+合并时记录每个条目来自哪些层（`origin`，如 `"resources.gpu": "autoconf:nvidia + config.json"`），`jueq config` 输出它；校验错误（`ConfigError`）带上条目、来源和改法，CLI 与 worker 只打印这段信息。例如删了 `cpu` 而推断的 `default` 队列还要它时：`queues.default (zero-config): requests unknown resource 'cpu' / -> this queue is inferred: keep resources.cpu, or set queues.default to null`。
 
 ---
 
@@ -566,6 +570,7 @@ jueq config
 | D12 | 保存提交时完整环境 | 只存显式变量 |
 | D13 | 不抢占；`reserve` 可选 | 默认全局预留 |
 | D14 | 只支持 Linux 运行 | 跨平台 |
+| D15 | 用户配置按 JSON Merge Patch 叠在推断结果上（按条目） | 按顶层键整块替换（只写一半时两半互相引用会断，issue #1） |
 
 ---
 

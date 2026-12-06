@@ -72,6 +72,93 @@ class NvidiaAutoconf(unittest.TestCase):
         self.assertEqual(normalize(cfg)["resources"]["gpu"]["carve"], {"cpu": 2})
 
 
+class FakeSensor:
+    def __init__(self, idle_for="10m"):
+        self.idle_for = idle_for
+
+    def autoconf(self):
+        return {"resources": {"gpu": {"kind": "indexed", "units": ["0", "1"], "env": "CUDA_VISIBLE_DEVICES",
+                                      "idle": {"sensor": "fake", "for": self.idle_for},
+                                      "first": True, "carve": {"cpu": 1}}},
+                "queues": {"gpu": {"barrier": True, "defaults": {"resources": {"gpu": 1}}}}}
+
+
+class LayeredConfig(unittest.TestCase):
+    """Inferred config + config.json as a JSON Merge Patch (issue #1)."""
+
+    def load(self, user, gpu=True):
+        root = tempfile.mkdtemp(prefix="jueq-cfg-")
+        self.addCleanup(shutil.rmtree, root, True)
+        with open(os.path.join(root, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(user, f)
+        sensors = {"fake": FakeSensor} if gpu else {}
+        with mock.patch.dict("jueq.config.BUILTIN_SENSORS", sensors, clear=True):
+            return load_config(root)
+
+    def test_merge_patch(self):
+        from jueq.config import merge_patch
+        base = {"a": {"b": 1, "c": [1, 2]}, "d": 1}
+        self.assertEqual(merge_patch(base, {"a": {"b": None, "c": [3]}, "e": {"f": None}}),
+                         {"a": {"c": [3]}, "d": 1, "e": {}})
+        self.assertEqual(base, {"a": {"b": 1, "c": [1, 2]}, "d": 1})        # not mutated
+
+    def test_issue_1_only_a_gpu_resource(self):
+        cfg = self.load({"resources": {"gpu": {"kind": "indexed", "units": "auto:nvidia",
+                                               "env": "CUDA_VISIBLE_DEVICES",
+                                               "idle": {"sensor": "nvidia", "for": "0s"}}}}, gpu=False)
+        self.assertEqual(cfg["resources"]["cpu"]["kind"], "counted")         # still inferred
+        self.assertEqual(cfg["queues"]["default"]["defaults"]["resources"], {"cpu": 1})
+        self.assertEqual(cfg["resources"]["gpu"]["idle"]["for_s"], 0)
+
+    def test_patch_only_what_changes(self):
+        cfg = self.load({"resources": {"gpu": {"idle": {"for": "0s"}}, "cpu": {"capacity": 3}}})
+        gpu = cfg["resources"]["gpu"]
+        self.assertEqual((gpu["idle"]["for_s"], gpu["units"], gpu["carve"]), (0, ["0", "1"], {"cpu": 1}))
+        self.assertEqual(cfg["resources"]["cpu"]["capacity"], 3)
+        self.assertEqual(sorted(cfg["queues"]), ["default", "gpu"])
+        self.assertEqual(cfg["origin"]["resources.gpu"], "autoconf:fake + config.json")
+        self.assertEqual(cfg["origin"]["queues.gpu"], "autoconf:fake")
+
+    def test_sensor_options_shape_what_is_inferred(self):
+        cfg = self.load({"sensors": {"fake": {"idle_for": "2m"}}})
+        self.assertEqual(cfg["resources"]["gpu"]["idle"]["for_s"], 120)
+
+    def test_null_deletes(self):
+        cfg = self.load({"queues": {"gpu": None}, "resources": {"gpu": {"idle": None, "carve": None}}})
+        self.assertNotIn("gpu", cfg["queues"])
+        self.assertIsNone(cfg["resources"]["gpu"].get("idle"))
+        self.assertEqual(cfg["resources"]["gpu"]["carve"], {})
+        self.assertEqual(self.load({"tick_s": None})["tick_s"], 30)       # top-level null -> default
+
+    def test_patching_something_not_inferred_here(self):
+        with self.assertRaisesRegex(ValueError, r"resources\.gpu \(config\.json\): missing 'kind'\n"
+                                                r"  -> nothing named 'gpu' is inferred on this machine"):
+            self.load({"resources": {"gpu": {"idle": {"for": "0s"}}}}, gpu=False)
+
+    def test_removing_what_an_inferred_queue_needs(self):
+        with self.assertRaisesRegex(ValueError, r"queues\.default \(zero-config\): requests unknown "
+                                                r"resource 'cpu'\n  -> this queue is inferred: keep "
+                                                r"resources\.cpu, or set queues\.default to null"):
+            self.load({"resources": {"cpu": None}}, gpu=False)
+        with self.assertRaisesRegex(ValueError, r"resources\.gpu \(autoconf:fake\): carve 'cpu' is not a "
+                                                r"counted resource\n  -> keep resources\.cpu, or set "
+                                                r"resources\.gpu\.carve to null"):
+            self.load({"resources": {"cpu": None}, "queues": {"default": None}})
+        cfg = self.load({"resources": {"cpu": None, "gpu": {"carve": None}},
+                         "queues": {"default": None}})
+        self.assertEqual(sorted(cfg["resources"]), ["gpu"])
+
+    def test_autoconf_off_and_by_name(self):
+        with self.assertRaisesRegex(ValueError, "autoconf is off"):
+            self.load({"autoconf": False, "resources": {"cpu": {"kind": "counted", "capacity": 2}}})
+        cfg = self.load({"autoconf": False, "resources": {"cpu": {"kind": "counted", "capacity": 2}},
+                         "queues": {"q": {}}})
+        self.assertEqual((sorted(cfg["resources"]), sorted(cfg["queues"])), (["cpu"], ["q"]))
+        cfg = self.load({"autoconf": []})
+        self.assertEqual((sorted(cfg["resources"]), sorted(cfg["queues"])), (["cpu"], ["default"]))
+        self.assertIn("gpu", self.load({"autoconf": ["fake"]})["resources"])
+
+
 class CliHelpers(unittest.TestCase):
     def test_default_name(self):
         cases = {("python", "train.py", "--lr", "1"): "train", ("sh", "-c", "echo hi"): "sh",

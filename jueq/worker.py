@@ -8,7 +8,7 @@ import traceback
 
 from . import gates as gates_mod
 from .backend import LocalBackend
-from .config import load_config, load_plugins, make_sensor, referenced_sensors
+from .config import ConfigError, load_config, load_plugins, make_sensor, referenced_sensors
 from .model import ACTIVE
 from .plan import Snapshot
 from .sched import decide
@@ -208,4 +208,8 @@ def _indexed_units(alloc: dict, res: dict) -> set:
 
 
 def main() -> int:
-    return Worker(load_config()).loop()
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        sys.exit(f"jueq worker: invalid config:\n{e}")
+    return Worker(cfg).loop()

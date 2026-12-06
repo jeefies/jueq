@@ -61,6 +61,11 @@ Gates: `disk_free:<GB>[:<path>]`, `file:<path>`, `time:<HH:MM>`, `cmd:<shell>`.
 
 ## Configuration (`~/.jueq/config.json`)
 
+The file is a JSON Merge Patch (RFC 7386) over the zero-config result: write only what changes,
+`null` deletes (`{"sensors": {"nvidia": {"idle_for": "0s"}}}` just shortens the GPU idle wait;
+`{"queues": {"gpu": null}}` drops the inferred `gpu` queue; `"autoconf": false` infers nothing).
+`jueq config` shows the merged result and where each resource/queue came from. A full example:
+
 ```json
 {
   "resources": {
