@@ -102,6 +102,15 @@ def normalize(cfg: dict) -> dict:
                 r["idle"] = {"sensor": r["idle"]["sensor"], "for_s": parse_duration(r["idle"].get("for", 0))}
         else:
             raise ValueError(f"resource {name}: kind must be counted or indexed")
+    for name, r in cfg["resources"].items():
+        r["first"] = bool(r.get("first", False))
+        carve = r.get("carve") or {}
+        if carve and r["kind"] != "indexed":
+            raise ValueError(f"resource {name}: carve is only for indexed resources")
+        for k, v in carve.items():
+            if cfg["resources"].get(k, {}).get("kind") != "counted":
+                raise ValueError(f"resource {name}: carve {k!r} is not a counted resource")
+        r["carve"] = {k: int(v) for k, v in carve.items() if int(v) > 0}
     for name, q in cfg["queues"].items():
         q.setdefault("priority", 0)
         q.setdefault("barrier", False)

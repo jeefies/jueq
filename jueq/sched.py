@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from . import gates as gates_mod
 from .alloc import EVICT, FREE, REUSE, compute_free
-from .model import ACTIVE, TERMINAL, WAITING, instance_users, sort_key, transition
+from .model import ACTIVE, TERMINAL, WAITING, instance_users, is_first, sort_key, transition
 from .plan import Plan, task_launch
 from .services import PortBook, plan_services
 from .util import iso
@@ -189,7 +189,7 @@ class _Decider(IntentsMixin, InstancesMixin, HooksMixin):
         barrier = {}
         view = SimpleNamespace(now=self.s.now, tasks=self.tasks)
         pending = sorted((t for t in self.tasks.values() if t["state"] == "pending"),
-                         key=lambda t: sort_key(t, queues))
+                         key=lambda t: sort_key(t, self.cfg))
         for t in pending:
             q = queues.get(t["queue"], {})
             try:
@@ -206,6 +206,10 @@ class _Decider(IntentsMixin, InstancesMixin, HooksMixin):
                 barrier.setdefault(t["queue"], t["id"])
             if contended and q.get("reserve"):
                 free.reserve(t["resources"], self.unit_ok)
+            elif contended and is_first(t, self.cfg["resources"]):  # short only of counted: keep them
+                units = free.units_possible(t["resources"], self.unit_ok, self.ranker(t))
+                if units is not None:
+                    free.hold_back(free.counted_need(t["resources"], units), units)
 
     def try_admit(self, t, q, qstate, active, barrier, view, free, ports, users):
         """Returns (None, _) if admitted, else (wait reason, whether it lost on resources)."""
@@ -218,7 +222,8 @@ class _Decider(IntentsMixin, InstancesMixin, HooksMixin):
         alloc, evict, why = free.choose(t["resources"], self.unit_ok, self.ranker(t))
         if alloc is None:
             return why, True
-        ok, why, keys, new, ev2 = plan_services(t, alloc, self.s, self.inst, users, free, ports, self.unit_ok)
+        ok, why, keys, new, ev2 = plan_services(t, alloc, self.s, self.inst, users, free.after(alloc, t["id"]),
+                                                 ports, self.unit_ok)
         if not ok:
             return why, True
         self.admitted(t, alloc, keys, new,

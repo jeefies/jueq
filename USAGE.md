@@ -129,7 +129,7 @@ jueq 额外注入的变量：
 |---|---|
 | `CUDA_VISIBLE_DEVICES`（或资源配置的 `env`） | 分配到的设备编号，如 `0` 或 `1,3` |
 | `CUDA_DEVICE_ORDER=PCI_BUS_ID` 等 | 资源配置的 `env_extra` |
-| `JUEQ_ALLOC_<资源>` | 分配结果：`JUEQ_ALLOC_GPU=0`、`JUEQ_ALLOC_CPU=4` |
+| `JUEQ_ALLOC_<资源>` | 分给**本任务**的资源：`JUEQ_ALLOC_GPU=0`、`JUEQ_ALLOC_CPU=4`。没申请的资源没有这个变量；可用来设线程数，如 `torch.set_num_threads(int(os.environ["JUEQ_ALLOC_CPU"]))` |
 | `JUEQ_TASK_ID` / `JUEQ_RUN_ID` | 任务 ID / 本次运行 ID（`0007_eval.2` 表示第 2 次启动） |
 | `JUEQ_SVC_<服务>_PORT` / `_URL` | 依赖服务的端口和 `http://127.0.0.1:<port>` |
 
@@ -174,7 +174,7 @@ jueq 额外注入的变量：
 `~/.jueq/config.json`。**不写配置文件也能用**（零配置）：
 
 - `cpu`：计数资源，容量 = CPU 核数；`default` 队列每个任务占 1。
-- 如果 `nvidia-smi` 可用：`gpu` 编号资源（自动发现 GPU，要求别人空闲 10 分钟）和 `gpu` 队列（每任务一张卡，严格按顺序）。
+- 如果 `nvidia-smi` 可用：`gpu` 编号资源（自动发现 GPU，要求别人空闲 10 分钟）和 `gpu` 队列（每任务一张卡，严格按顺序）。并且 **GPU 优先**：GPU 任务先于其他任务分配，每张卡给它的下一个任务留 1 核 CPU，见 §8.1。
 
 只写了 `resources` 或只写了 `queues` 时，另一半仍按零配置推断。修改配置后执行 `jueq worker restart` 生效（运行中的任务不受影响）。
 
@@ -212,7 +212,8 @@ jueq 额外注入的变量：
   "license": {"kind": "counted", "capacity": 2},
   "gpu":     {"kind": "indexed", "units": "auto:nvidia",
               "env": "CUDA_VISIBLE_DEVICES", "env_extra": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
-              "idle": {"sensor": "nvidia", "for": "10m"}}
+              "idle": {"sensor": "nvidia", "for": "10m"},
+              "first": true, "carve": {"cpu": 1}}
 }
 ```
 
@@ -224,6 +225,8 @@ jueq 额外注入的变量：
 | `env` | 把分配到的编号（逗号分隔）写进这个环境变量 |
 | `env_extra` | 分配到该资源时额外设置的环境变量 |
 | `idle` | 礼让规则：`sensor` 判断设备是否被别人占用，`for` 要求连续空闲多久，§8 |
+| `first` | 申请了该资源的任务先于其他所有任务分配，§8.1 |
+| `carve` | 仅 indexed：每个未被占用的单元为它的下一个使用者留出的计数资源，如 `{"cpu": 1}`；拿到该单元的任务至少分到这么多，§8.1 |
 
 资源只是**记账**：jueq 保证同时运行的任务申请量之和不超过容量，但不会限制进程实际用多少 CPU。
 
@@ -245,7 +248,7 @@ jueq 额外注入的变量：
 | `max_running` | 无 | 本队列同时运行（含准备中）的任务上限 |
 | `defaults` | `{}` | 提交到本队列的任务默认的 `resources`、`needs`、`gates` |
 
-全局调度顺序：队列优先级 → 任务优先级 → 队列内位置（`mv`）→ 提交顺序。依次尝试每个等待中的任务，能启动就启动。
+全局调度顺序：是否申请了 `first` 资源（§8.1）→ 队列优先级 → 任务优先级 → 队列内位置（`mv`）→ 提交顺序。零配置下优先级都是 0，即先到先得。依次尝试每个等待中的任务，所需资源**全部**满足才启动（不会先占一部分再等另一部分）。
 
 ## 8. GPU 共享与礼让
 
@@ -268,10 +271,27 @@ GPU 资源配置了 `idle` 后，某张卡只有在**连续 `for` 时间内没�
 | `foreign_detect` | `["pids","memory","util"]` | 启用哪些判断 |
 | `timeout_s` | 10 | `nvidia-smi` 超时 |
 | `idle_for` | `"10m"` | 零配置时生成的 `idle.for` |
+| `cpu_per_gpu` | 1 | 零配置时生成的 `carve.cpu`（每张卡留几核），0 表示不留 |
 
 不想礼让：去掉资源的 `idle` 字段。某些常驻进程（比如你自己的监控）不想算作“别人”：把 PID 写进 `allow_pids`。
 
 > 注意：空闲计时只保存在 worker 内存中，**重启 worker 后重新计时**（偏保守，保证不打扰别人）。
+
+### 8.1 GPU 优先
+
+原则：**让 GPU 一直满载，CPU 任务用剩下的**。零配置下自动开启（`gpu` 资源的 `first` 和 `carve`）：
+
+- **先分 GPU 任务**：申请了 GPU 的任务排在所有不申请 GPU 的任务前面；同类之间按提交顺序。
+- **每张卡留 1 核**：每张没被 jueq 任务占用的卡（包括别人正在用、在礼让计时中的卡）留出 1 核 CPU，纯 CPU 任务拿不到。卡一空出来，下一个 GPU 任务总有 CPU 可用，立即开跑。GPU 任务没写 `--res cpu` 时分到 1 核（`JUEQ_ALLOC_CPU=1`）。
+- **要更多核就声明**：`jueq add -q gpu --res cpu=8 -- ...`，8 是总数。卡已经可用、只差 CPU 时，空出来的 CPU 先攒给它，后面的纯 CPU 任务不能拿；卡本身还不可用（被占用、礼让计时中）时不攒，CPU 任务照常跑。
+
+自带资源的服务（`placement: "own"`）按同样规则分配：只要 CPU 的服务拿不到给卡留的核；自己占卡的服务至少分到 1 核。空闲保温中的这类服务，它的卡算可驱逐、同样留 1 核，所以保温期间这张卡对应 2 核（服务自己 1 核 + 为驱逐它的下一个任务留 1 核）；下一个任务若是复用它，留的这 1 核就白留到保温结束。
+
+例：8 核 2 卡、两张卡都空闲时，纯 CPU 任务最多用 6 核；`jueq res` 会显示 `admitted first; each unit keeps cpu=1`，等待原因形如 `cpu: 0 free (+2 kept for gpu), need 1`。
+
+和 §7.2 一样，这些都是记账：jueq 不绑核。纯 CPU 任务记 1 核却开满所有线程，留出的核就没有实际效果，所以程序最好按 `JUEQ_ALLOC_CPU` 设置线程数。
+
+不想要：`"sensors": {"nvidia": {"cpu_per_gpu": 0}}` 取消留核；自己写 `resources` 时去掉 `first` / `carve`。
 
 ## 9. 服务
 

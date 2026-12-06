@@ -18,12 +18,13 @@ class NvidiaSensor(Sensor):
     name = "nvidia"
 
     def __init__(self, foreign_mem_gb=1.0, idle_util_pct=5, foreign_detect=("pids", "memory", "util"),
-                 timeout_s=10, idle_for="10m", runner=None):
+                 timeout_s=10, idle_for="10m", cpu_per_gpu=1, runner=None):
         self.mem_mib = float(foreign_mem_gb) * 1024
         self.util_pct = float(idle_util_pct)
         self.detect = set(foreign_detect)
         self.timeout = timeout_s
         self.idle_for = idle_for
+        self.cpu_per_gpu = int(cpu_per_gpu)
         self.run = runner or self._smi
 
     def _smi(self, args: list[str]) -> list[list[str]]:
@@ -40,9 +41,12 @@ class NvidiaSensor(Sensor):
         except (OSError, subprocess.SubprocessError):
             return None
         return {
+            # GPU first: GPU tasks are admitted ahead of the rest, and each GPU keeps
+            # cpu_per_gpu cores (the core zero-config `cpu` resource) for its next task
             "resources": {"gpu": {"kind": "indexed", "units": "auto:nvidia", "env": "CUDA_VISIBLE_DEVICES",
                                   "env_extra": {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"},
-                                  "idle": {"sensor": "nvidia", "for": self.idle_for}}},
+                                  "idle": {"sensor": "nvidia", "for": self.idle_for},
+                                  "first": True, "carve": {"cpu": self.cpu_per_gpu}}},
             "queues": {"gpu": {"barrier": True, "defaults": {"resources": {"gpu": 1}}}},
         }
 

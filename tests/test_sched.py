@@ -198,6 +198,114 @@ class Gpu(unittest.TestCase):
         self.assertIn("unknown", s.t(t)["wait_reason"])
 
 
+def gpu_first(cpu, gpus):
+    res = {"cpu": {"kind": "counted", "capacity": cpu},
+           "gpu": {"kind": "indexed", "units": gpus, "env": "CUDA_VISIBLE_DEVICES",
+                   "idle": {"sensor": "fake", "for": "10m"}, "first": True, "carve": {"cpu": 1}}}
+    s = Sim(res, {"default": {"defaults": {"resources": {"cpu": 1}}},
+                  "gpu": {"barrier": True, "defaults": {"resources": {"gpu": 1}}}}, units={"gpu": gpus})
+    s.idle("fake", gpus)
+    return s
+
+
+class GpuFirst(unittest.TestCase):
+    def test_gpu_task_admitted_before_earlier_cpu_task(self):
+        s = gpu_first(2, ["0"])
+        c = s.add(resources={"cpu": 2})
+        g = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual(s.state(g), "running")
+        self.assertEqual(s.t(g)["alloc"], {"cpu": 1, "gpu": ["0"]})     # carve: 1 core by default
+        self.assertEqual(s.state(c), "pending")
+        self.assertIn("cpu: 1 free, need 2", s.t(c)["wait_reason"])
+        env = task_launch(s.t(g), {}, s.cfg, "/tmp/x.log")["env"]
+        self.assertEqual(env["JUEQ_ALLOC_CPU"], "1")
+
+    def test_cpu_tasks_leave_a_core_per_free_gpu(self):
+        s = gpu_first(4, ["0", "1"])
+        cs = [s.add(resources={"cpu": 1}) for _ in range(3)]
+        s.tick()
+        self.assertEqual([s.state(c) for c in cs], ["running", "running", "pending"])
+        self.assertIn("+2 kept for gpu", s.t(cs[2])["wait_reason"])
+        g = [s.add(resources={"gpu": 1}, queue="gpu") for _ in range(2)]
+        s.tick()
+        self.assertEqual([s.state(x) for x in g], ["running", "running"])
+        self.assertEqual(s.state(cs[2]), "pending")                      # 4 = 2 cpu tasks + 2 gpu tasks
+
+    def test_kept_cores_follow_busy_gpus_too(self):
+        s = gpu_first(3, ["0"])
+        s.busy("fake", "0")                       # someone else's job: still keep its core ready
+        cs = [s.add(resources={"cpu": 1}) for _ in range(3)]
+        s.tick()
+        self.assertEqual([s.state(c) for c in cs], ["running", "running", "pending"])
+
+    def test_declared_cores_are_held_back_for_gpu_task(self):
+        s = gpu_first(6, ["0"])
+        a = s.add(resources={"cpu": 3})
+        s.tick()
+        g = s.add(resources={"gpu": 1, "cpu": 5}, queue="gpu")
+        b = s.add(resources={"cpu": 1})
+        s.tick()
+        self.assertEqual(s.state(g), "pending")
+        self.assertIn("cpu: 3 free, need 5", s.t(g)["wait_reason"])
+        self.assertEqual(s.state(b), "pending")                         # would fit, but held back
+        s.finish(s.t(a)["run_id"])
+        s.tick()
+        self.assertEqual(s.state(g), "running")
+        self.assertEqual(s.t(g)["alloc"], {"cpu": 5, "gpu": ["0"]})
+        self.assertEqual(s.state(b), "running")                         # the 6th core
+
+    def test_no_hold_back_while_the_gpu_is_unavailable(self):
+        s = gpu_first(6, ["0"])
+        s.busy("fake", "0")
+        a = s.add(resources={"cpu": 3})
+        s.tick()
+        g = s.add(resources={"gpu": 1, "cpu": 5}, queue="gpu")
+        b = s.add(resources={"cpu": 1})
+        s.tick()
+        self.assertEqual(s.state(g), "pending")
+        self.assertEqual((s.state(a), s.state(b)), ("running", "running"))
+
+    def test_own_service_cannot_take_kept_cores(self):
+        s = gpu_first(2, ["0"])
+        s.cfg["services"] = {}
+        from jueq.services import normalize_spec
+        s.specs["s"] = normalize_spec("s", {"argv": ["srv"], "placement": "own", "resources": {"cpu": 2},
+                                            "ready": {"tcp": True}}, s.cfg)
+        t = s.add(resources={}, needs=["s"])
+        s.tick()
+        self.assertEqual(s.state(t), "pending")
+        self.assertIn("service s: cpu: 1 free (+1 kept for gpu), need 2", s.t(t)["wait_reason"])
+
+    def test_own_service_on_a_gpu_gets_its_core(self):
+        s = gpu_first(4, ["0"])
+        from jueq.services import normalize_spec
+        s.specs["s"] = normalize_spec("s", {"argv": ["srv"], "placement": "own", "resources": {"gpu": 1},
+                                            "ready": {"tcp": True}}, s.cfg)
+        t = s.add(resources={"cpu": 1}, needs=["s"])
+        s.tick()
+        self.assertEqual(s.state(t), "preparing")
+        self.assertEqual(s.instances["s"]["alloc"], {"cpu": 1, "gpu": ["0"]})
+        c = s.add(resources={"cpu": 3})
+        s.tick()
+        self.assertIn("cpu: 2 free, need 3", s.t(c)["wait_reason"])     # 4 - task 1 - service 1
+
+    def test_carve_validation(self):
+        with self.assertRaisesRegex(ValueError, "not a counted resource"):
+            Sim({"gpu": {"kind": "indexed", "units": ["0"], "carve": {"cpu": 1}}}, {"q": {}})
+        with self.assertRaisesRegex(ValueError, "only for indexed"):
+            Sim({"cpu": {"kind": "counted", "capacity": 2, "carve": {"cpu": 1}}}, {"q": {}})
+
+    def test_without_first_and_carve_nothing_changes(self):
+        s = Sim({**CPU, **GPU1}, {**Q, **GQ}, units={"gpu": ["0"]})
+        s.idle("fake", ["0"])
+        c = s.add(resources={"cpu": 4})
+        g = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual((s.state(c), s.state(g)), ("running", "running"))
+        self.assertEqual(s.t(g)["alloc"], {"gpu": ["0"]})
+
+
 class Services(unittest.TestCase):
     def setup(self, units=("0",), services=SVC):
         res = GPU2 if len(units) == 2 else GPU1
@@ -394,6 +502,19 @@ class Robustness(unittest.TestCase):
         s.tick()
         self.assertTrue(s.t(bad)["wait_reason"].startswith("error"))
         self.assertEqual(s.state(good), "running")
+
+    def test_task_and_its_own_services_do_not_overlap(self):
+        res = {"cpu": {"kind": "counted", "capacity": 2}}
+        svc = {"s": {"argv": ["srv"], "placement": "own", "resources": {"cpu": 1}, "ready": {"tcp": True}},
+               "u": {"argv": ["srv"], "placement": "own", "resources": {"cpu": 1}, "ready": {"tcp": True}}}
+        s = Sim(res, {"q": {}}, services=svc)
+        a = s.add(resources={"cpu": 2}, needs=["s"])
+        b = s.add(resources={}, needs=["s", "u"])
+        s.tick()
+        self.assertEqual(s.state(a), "pending")
+        self.assertIn("service s: cpu: 0 free, need 1", s.t(a)["wait_reason"])
+        self.assertEqual(s.state(b), "preparing")                       # s + u = 2
+        self.assertEqual(sorted(s.instances), ["s", "u"])
 
     def test_reused_own_instance_not_evicted_same_tick(self):
         res = {"gpu": {"kind": "indexed", "units": ["0"]}, "cpu": {"kind": "counted", "capacity": 4}}

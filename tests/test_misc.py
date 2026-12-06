@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from jueq.cli import default_name, main as cli_main
 from jueq.config import load_config
@@ -53,6 +54,22 @@ class Examples(unittest.TestCase):
         spec = cat.spec("llm/qwen-7b")
         self.assertEqual((spec["port"], spec["placement"]), (8014, "with_consumer"))
         self.assertIn("/models/qwen-7b", spec["argv"])
+
+
+class NvidiaAutoconf(unittest.TestCase):
+    def test_gpu_first_with_a_core_per_gpu(self):
+        from jueq.config import normalize
+        from jueq.plugins import nvidia
+        sensor = nvidia.NvidiaSensor(cpu_per_gpu=2, runner=lambda args: [["0"], ["1"]])
+        with mock.patch.object(nvidia.shutil, "which", return_value="/usr/bin/nvidia-smi"):
+            frag = sensor.autoconf()
+        gpu = frag["resources"]["gpu"]
+        self.assertTrue(gpu["first"])
+        self.assertEqual(gpu["carve"], {"cpu": 2})
+        cfg = load_config(tempfile.mkdtemp(), override={
+            "resources": {"cpu": {"kind": "counted", "capacity": 8}, **frag["resources"]},
+            "queues": frag["queues"]})
+        self.assertEqual(normalize(cfg)["resources"]["gpu"]["carve"], {"cpu": 2})
 
 
 class CliHelpers(unittest.TestCase):

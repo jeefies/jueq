@@ -44,7 +44,7 @@ def cmd_ls(a):
             pending.setdefault(it["target"], []).append(it["verb"])
     rows = []
     cutoff = time.time() - 86400
-    for t in sorted(tasks.values(), key=lambda t: (t["state"] in TERMINAL, sort_key(t, cfg["queues"]))):
+    for t in sorted(tasks.values(), key=lambda t: (t["state"] in TERMINAL, sort_key(t, cfg))):
         if a.queue and t["queue"] != a.queue:
             continue
         if t["state"] in TERMINAL and not a.all:
@@ -162,6 +162,10 @@ def cmd_res(a):
             cap = "units " + (",".join(r["units"]) if isinstance(r["units"], list) else r["units"])
         idle = r.get("idle")
         rule = f"; needs {fmt_duration(idle['for_s'])} free of other users ({idle['sensor']})" if idle else ""
+        if r.get("first"):
+            rule += "; admitted first"
+        if r.get("carve"):
+            rule += "; each unit keeps " + ", ".join(f"{k}={v}" for k, v in r["carve"].items())
         print(f"{name}: {r['kind']}, {cap}{rule}\n    held by: {', '.join(holders) or '-'}")
 
 

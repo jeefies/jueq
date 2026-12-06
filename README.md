@@ -38,7 +38,8 @@ jueq add -q gpu --follow -- python quick_check.py   # queue it, stream its outpu
 ```
 
 Zero configuration gives a `default` queue limited by CPU count and, when `nvidia-smi` is available,
-a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` queue.
+a `gpu` resource (one task per GPU, external-idle for 10 minutes) and a `gpu` queue. GPU tasks are
+admitted first and each free GPU keeps one CPU core for its next task (see USAGE §8.1).
 
 ## Commands
 

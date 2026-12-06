@@ -86,7 +86,7 @@ class IntentsMixin:
         elif verb == "mv":
             peers = sorted((x for x in self.tasks.values() if x["queue"] == t["queue"]
                             and x["state"] in WAITING and x is not t),
-                           key=lambda x: sort_key(x, self.cfg["queues"]))
+                           key=lambda x: sort_key(x, self.cfg))
             pos = max(1, int(args["pos"]))
             if not peers:
                 return "ok"

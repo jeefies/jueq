@@ -87,7 +87,7 @@ def cmd_add(a):
     store.save_task(t)
     store.put_intent("wake")
     ahead = sum(1 for x in tasks.values() if x["queue"] == qname and x["state"] in ("pending",) + ACTIVE
-                and sort_key(x, cfg["queues"]) < sort_key(t, cfg["queues"]))
+                and sort_key(x, cfg) < sort_key(t, cfg))
     out = sys.stderr if (a.wait or a.follow) else sys.stdout
     print(f"{t['id']}  queue={qname}  ahead={ahead}", file=out)
     if not worker_running(store):

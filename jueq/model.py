@@ -66,9 +66,15 @@ def is_terminal(task: dict) -> bool:
     return task["state"] in TERMINAL
 
 
-def sort_key(task: dict, queues: dict) -> tuple:
-    q = queues.get(task["queue"], {})
-    return (-q.get("priority", 0), -task.get("priority", 0), task["order"], task["seq"])
+def is_first(task: dict, resources: dict) -> bool:
+    """Requests a resource marked `first`: admitted ahead of every task that does not (§6.4)."""
+    return any(n and resources.get(r, {}).get("first") for r, n in task["resources"].items())
+
+
+def sort_key(task: dict, cfg: dict) -> tuple:
+    q = cfg["queues"].get(task["queue"], {})
+    return (not is_first(task, cfg["resources"]), -q.get("priority", 0), -task.get("priority", 0),
+            task["order"], task["seq"])
 
 
 def instance_users(tasks) -> dict:

@@ -63,8 +63,9 @@ def instance_key(spec: dict, task_alloc: dict, resources: dict) -> str:
 def plan_services(task, alloc, s, instances, users, free, ports, unit_ok):
     """Locate or plan an instance for every service the task needs.
 
-    `ports` is a mutable PortBook. Returns (ok, reason, keys, new_instances, evict_keys).
-    Nothing is mutated unless ok.
+    `ports` is a mutable PortBook; `free` is a scratch copy with the task's own allocation already
+    taken (own-placement instances are taken from it too, so they never overlap).
+    Returns (ok, reason, keys, new_instances, evict_keys). Nothing else is mutated unless ok.
     """
     keys, new, evict, taken_ports = [], {}, set(), []
     resources = s.cfg["resources"]
@@ -104,6 +105,7 @@ def plan_services(task, alloc, s, instances, users, free, ports, unit_ok):
             own, ev, why = free.choose(spec["resources"], unit_ok, lambda r, u, k: 1 if not k else 2)
             if own is None:
                 return False, f"service {ref}: {why}", [], {}, []
+            free.take(own, key)
             evict.update(ev)
             wait_for += ev
         new[key] = {
