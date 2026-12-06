@@ -16,6 +16,7 @@ if LINUX:
     from jueq.util import read_json, write_json
 
 CONFIG = {
+    "autoconf": False,      # hermetic: nothing inferred from the host (no `default` queue, no GPUs)
     "resources": {"cpu": {"kind": "counted", "capacity": 4}},
     "queues": {"default": {"defaults": {"resources": {"cpu": 1}}}},
     "tick_s": 1, "fast_tick_s": 0.3, "grace_s": 2, "keep_warm_s": 3, "startup_timeout_s": 20,
