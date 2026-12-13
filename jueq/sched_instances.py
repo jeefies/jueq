@@ -58,16 +58,23 @@ class InstancesMixin:
         for t in list(self.tasks.values()):
             if t["state"] != "preparing":
                 continue
+            # evicted for t and not gone yet; pruned as they go, so a later instance reusing the key
+            # never holds t back
+            evicting = [k for k in t.get("wait_for", []) if k in self.inst]
+            if evicting != t.get("wait_for", []):
+                t["wait_for"] = evicting
+                self.touch(t)
             bad = [k for k in t["services"] if k in failed or k not in self.inst
                    or self.inst[k].get("outcome") == "failed"]
             if bad:
                 t["fail_reason"] = f"service_error: {', '.join(bad)}"
                 self.go(t, "failed", t["fail_reason"])
-            elif all(self.inst[k]["state"] == "ready" for k in t["services"]):
+            elif not evicting and all(self.inst[k]["state"] == "ready" for k in t["services"]):
                 self.start_task(t)
             else:
                 waiting = [f"{k} {self.inst[k]['state']}" for k in t["services"]
                            if self.inst[k]["state"] != "ready"]
+                waiting += [f"evicted {k} to exit" for k in evicting]
                 self.reason(t, "waiting for " + ", ".join(waiting))
 
     def drop(self, key, why):

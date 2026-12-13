@@ -381,6 +381,98 @@ class Services(unittest.TestCase):
         self.bring_up(s)
         self.assertEqual(s.state(b), "running")
 
+    def idle_a_b_slow_to_stop(self, s):
+        """a and b idle on gpu:0, and neither exits on stop until told to."""
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a", "b"])
+        s.tick()
+        self.bring_up(s)
+        s.finish(s.t(t)["run_id"])
+        s.tick()
+        rids = {k: i["run_id"] for k, i in s.instances.items()}
+        s.slow_stop |= set(rids.values())
+        return rids
+
+    def assert_waits_for_evicted(self, s, t, gone):
+        """t stays preparing over several ticks while `gone` stop, then starts exactly once after."""
+        launched = len(s.launched)
+        for _ in range(3):
+            s.tick()
+            self.assertEqual(s.state(t), "preparing")
+            self.assertIn("evicted", s.t(t)["wait_reason"])
+        self.assertEqual(len(s.launched), launched)
+        for rid in gone:
+            s.runs[rid] = {"state": "exited", "started": True,
+                           "exit": {"exit_code": None, "signal": 15, "reason": "stopped"}}
+        s.tick()
+        self.assertEqual(s.state(t), "running")
+        self.assertEqual([r for r in s.launched if r.startswith(t)], [s.t(t)["run_id"]])
+        s.tick()
+        self.assertEqual(len([r for r in s.launched if r.startswith(t)]), 1)
+        self.assertEqual(s.t(t)["wait_for"], [])
+
+    def test_no_needs_waits_for_evicted_services(self):
+        s = self.setup()
+        rids = self.idle_a_b_slow_to_stop(s)
+        t = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        self.assertEqual(s.state(t), "preparing")
+        self.assertEqual(s.t(t)["wait_for"], ["a@gpu:0", "b@gpu:0"])
+        self.assertEqual({i["state"] for i in s.instances.values()}, {"stopping"})
+        self.assert_waits_for_evicted(s, t, rids.values())
+        self.assertEqual(s.instances, {})
+
+    def test_reused_needs_waits_for_evicted_services(self):
+        s = self.setup()
+        rids = self.idle_a_b_slow_to_stop(s)
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        self.assertEqual(s.state(t), "preparing")
+        self.assertEqual(s.t(t)["wait_for"], ["b@gpu:0"])
+        self.assertEqual(s.instances["a@gpu:0"]["state"], "ready")
+        self.assert_waits_for_evicted(s, t, [rids["b@gpu:0"]])
+        self.assertEqual(list(s.instances), ["a@gpu:0"])           # a reused, never restarted
+        self.assertEqual(s.instances["a@gpu:0"]["run_id"], rids["a@gpu:0"])
+
+    def test_kill_while_waiting_for_eviction(self):
+        s = self.setup()
+        rids = self.idle_a_b_slow_to_stop(s)
+        t = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        s.intent("kill", t)
+        s.tick()
+        self.assertEqual(s.state(t), "killed")
+        self.assertEqual(s.t(t)["wait_for"], [])
+        for rid in rids.values():                      # the eviction still runs to completion
+            s.finish(rid)
+        s.tick()
+        self.assertEqual(s.instances, {})
+        self.assertFalse([r for r in s.launched if r.startswith(t)])
+
+    def test_pause_now_while_waiting_for_eviction(self):
+        s = self.setup()
+        rids = self.idle_a_b_slow_to_stop(s)
+        t = s.add(resources={"gpu": 1}, queue="gpu")
+        s.tick()
+        s.intent("pause", "gpu", now=True)
+        s.tick()
+        self.assertEqual(s.state(t), "pending")
+        self.assertEqual(s.t(t)["wait_for"], [])
+        for rid in rids.values():
+            s.finish(rid)
+        s.tick()
+        s.intent("resume", "gpu")
+        s.tick()
+        self.assertEqual(s.state(t), "running")      # nothing left to evict: starts on admission
+
+    def test_preparing_task_without_wait_for_field(self):
+        """A task file written before `wait_for` existed still starts."""
+        s = self.setup()
+        t = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])
+        s.tick()
+        del s.tasks[t]["wait_for"]
+        self.bring_up(s)
+        self.assertEqual(s.state(t), "running")
+
     def test_prefers_free_unit_over_eviction(self):
         s = self.setup(units=("0", "1"))
         a = s.add(resources={"gpu": 1}, queue="gpu", needs=["a"])

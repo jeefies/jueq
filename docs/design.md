@@ -100,7 +100,7 @@ stateDiagram-v2
     pending --> blocked: 依赖以非成功结束
     blocked --> pending: release
     pending --> preparing: 准入（资源已分配，服务已规划）
-    preparing --> running: 服务全部就绪，任务 Run 已登记
+    preparing --> running: 服务全部就绪、为它驱逐的实例全部退出，任务 Run 已登记
     preparing --> pending: pause --now
     preparing --> killed: kill
     preparing --> failed: 服务启动失败（service_error）
@@ -189,7 +189,7 @@ plugins/nvidia：实现 Sensor 接口
 
 1. **意图**：按文件名顺序应用（`wake kill rm hold release mv prio pause resume svc_stop worker_stop`；重复应用无害，见 §11）。
 2. **任务收尾**：running 任务按 Run 状态推进（§6.2 观测表）。
-3. **实例**：推进每个实例的状态机；推进 preparing 任务（服务全就绪 → running；有服务失败 → failed）。
+3. **实例**：推进每个实例的状态机；推进 preparing 任务（服务全就绪且为它驱逐的实例都已退出 → running；有服务失败 → failed）。
 4. **依赖传播**：依赖以非成功结束的 pending 任务 → blocked。
 5. **准入**：§6.5。
 6. **回收**：idle 满 `keep_warm_s` 的实例 → stopping。
@@ -279,7 +279,7 @@ runs/<run_id>/
 5. 服务     为每个所需服务定位实例：复用 / 新规划（端口须可用，见 §6.6）
 ```
 
-4、5 一起成功才准入：任务 → preparing，记 `alloc` 与 `services`；新规划的实例进入 planned；需驱逐的 idle 实例 → stopping(evict)；本拍内扣减可用量与端口。失败则什么都不占（不会出现"准入又释放"的抖动）；若队列 `reserve`，按 §6.4 预留。
+4、5 一起成功才准入：任务 → preparing，记 `alloc` 与 `services`；新规划的实例进入 planned；需驱逐的 idle 实例 → stopping(evict)，并记入任务的 `wait_for`（任务在它们全部退出前不启动，即使无需新实例）；本拍内扣减可用量与端口。失败则什么都不占（不会出现"准入又释放"的抖动）；若队列 `reserve`，按 §6.4 预留。
 
 ### 6.6 服务
 

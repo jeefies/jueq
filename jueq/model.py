@@ -37,7 +37,7 @@ def new_task(**fields) -> dict:
         "after": [], "after_any": [], "priority": 0, "order": None,
         "timeout_s": None, "retries": 0, "on_end": [], "note": "", "retry_of": None,
         "submitted": {},
-        "state": "pending", "alloc": {}, "services": [],
+        "state": "pending", "alloc": {}, "services": [], "wait_for": [],
         "wait_reason": None, "fail_reason": None, "stop_request": None,
         "attempt": 0, "launches": 0, "run_id": None,
         "runs": [], "history": [],
@@ -57,7 +57,7 @@ def transition(task: dict, to: str, why: str, now: str) -> None:
     if to not in WAITING:
         task["wait_reason"] = None
     if to not in ACTIVE:
-        task["alloc"], task["services"] = {}, []
+        task["alloc"], task["services"], task["wait_for"] = {}, [], []
     if to != "running":
         task["stop_request"] = None
 

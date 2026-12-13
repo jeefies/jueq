@@ -25,6 +25,7 @@ class Sim:
         self.gate_obs, self.external_ports = {}, set()
         self.now, self.seq = 1000.0, 0
         self.launched, self.stopped, self.events = [], [], []
+        self.slow_stop = set()             # run ids that ignore stop until exit() is called
 
     def add(self, **kw):
         self.seq += 1
@@ -59,7 +60,7 @@ class Sim:
                 self.runs.setdefault(e[1], {"state": "running", "started": True})
             elif e[0] == "stop":
                 self.stopped.append(e[1])
-                if self.runs.get(e[1], {}).get("state") == "running":
+                if self.runs.get(e[1], {}).get("state") == "running" and e[1] not in self.slow_stop:
                     self.runs[e[1]] = {"state": "exited", "started": True,
                                        "exit": {"exit_code": None, "signal": 15, "reason": "stopped"}}
         self.events += plan.events

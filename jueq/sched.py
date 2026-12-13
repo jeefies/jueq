@@ -292,6 +292,7 @@ class _Decider(IntentsMixin, InstancesMixin, HooksMixin):
         free.take(alloc, t["id"])
         self.go(t, "preparing", "admitted")
         t["alloc"], t["services"] = alloc, keys
-        if all(self.inst[k]["state"] == "ready" for k in keys):   # no services, or all reused
+        t["wait_for"] = list(evict)       # instances evicted for t: it must not start before they are gone
+        if not evict and all(self.inst[k]["state"] == "ready" for k in keys):   # no services, or all reused
             self.start_task(t)
 
